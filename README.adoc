@@ -1,0 +1,51 @@
+:toc:
+:toclevels: 5
+
+= Knowverse
+
+== What is this Product
+This is multi-tenant Enterprise RAG (Retrieval-Augmented Generation) platform that can be adopted by organizations across different industries(Eg: Education(Schools), Software, Real Estate(Housing Socities, Builders) etc) without requiring them to build and maintain their own dedicated AI/RAG engineering teams.
+
+Knowverse makes enterprise knowledge retrieval, understanding, and intelligence available as a configurable product.
+
+Any organization can connect their existing data sources, upload documents, configure its knowledge workspace, and immediately start asking questions about its organizational information.
+
+== Customers, Their data, Queries
+
+|===
+|Customer|Data|Example of Query
+
+|Housing societies and property management organizations
+|maintenance receipts, vendor invoices, purchase bills, meeting minutes, photographs, videos, and financial records
+|historical expenses, vendor payments, maintenance collections, and previous decisions
+
+|Educational Institutions
+|Student databases: Academic reports, attendance records, fee receipts, and examination results
+|Retrieve student performance information, Generate attendance and fee collection summaries
+
+|Agriculture and Chemical Companies
+|pesticide documentation, product labels, research papers, safety documentation, and application guidelines
+|Retrieve information about products, crops, diseases, and approved application instructions
+
+|Technology Companies
+|Confluence, Google Drive, Slack, GitHub, and internal documentation repositories
+|Retrieve architecture decisions, incident reports, design documents, and historical engineering discussions
+
+|===
+
+
+== Beyond Basic ChatBot (Knowledge Retrieval to Knowledge Intelligence)
+
+The product will support following capabilities such as:
+
+- Financial summaries.
+- Historical comparisons.
+- Trend analysis.
+- Duplicate document and invoice detection.
+- Automated reports.
+- Alerts and notifications.
+- Business-specific workflows.
+- Scheduled knowledge summaries.
+- Cross-document reasoning.
+- Structured data analytics.
+
