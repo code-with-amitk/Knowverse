@@ -49,3 +49,14 @@ The product will support following capabilities such as:
 - Cross-document reasoning.
 - Structured data analytics.
 
+== Documentation
+
+- [Architecture](docs/architecture.md)
+- [Core domain](docs/core-domain.md)
+- [Tenant isolation](docs/multi-tenancy.md)
+- [Interfaces](docs/interfaces.md)
+- [Ingestion](docs/ingestion.md)
+- [Retrieval](docs/retrieval.md)
+- [Model abstraction](docs/model-abstraction.md)
+- [Deployment](docs/deployment.md)
+- [Roadmap](docs/roadmap.md)
