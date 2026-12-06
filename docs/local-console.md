@@ -35,8 +35,8 @@ From the repository root:
 make web-console
 ```
 
-On the same machine, open [http://127.0.0.1:8080](http://127.0.0.1:8080). If the repository is
-running in a remote SSH, WSL, container, or Codespace workspace, forward port `8080` in VS Code's
+On the same machine, open [http://127.0.0.1:8093](http://127.0.0.1:8093). If the repository is
+running in a remote SSH, WSL, container, or Codespace workspace, forward port `8093` in VS Code's
 **Ports** panel and open the forwarded address shown there. In that setup, `127.0.0.1` in your
 desktop browser refers to your desktop, not the remote workspace.
 
@@ -48,7 +48,7 @@ The app indexes uploaded content in memory; all documents and chat state are dis
 server stops.
 
 If the page still does not open, verify from the workspace terminal with
-`curl http://127.0.0.1:8080/api/health`, then confirm port `8080` is forwarded and open the forwarded
+`curl http://127.0.0.1:8093/api/health`, then confirm port `8093` is forwarded and open the forwarded
 URL. The development server deliberately binds only to loopback; do not change it to `0.0.0.0` to
 work around forwarding because this local console uses a fixed development identity and is not
 designed for direct network exposure.
@@ -56,13 +56,30 @@ designed for direct network exposure.
 Optional model/server overrides can be set in the shell before starting:
 
 ```shell
-export KNOWVERSE_WEB_ADDR=127.0.0.1:8080
+export KNOWVERSE_WEB_ADDR=127.0.0.1:8093
 export KNOWVERSE_MODEL_PROVIDER=ollama
 export KNOWVERSE_MODEL_BASE_URL=http://127.0.0.1:11434
 export KNOWVERSE_MODEL_NAME=llama3.2
 export KNOWVERSE_EMBEDDING_MODEL=nomic-embed-text
 make web-console
 ```
+
+On Windows PowerShell, the equivalent start command from the repository root is:
+
+```powershell
+go run .\cmd\knowverse-web
+```
+
+The logging configuration is read from `configs/logging.json`, or from the path in
+`KNOWVERSE_LOG_CONFIG`. Its `backend` can be `file`, `stdout`, or `both`; the example writes
+structured JSON records to `logs/knowverse.log`. The file and its parent directory are created
+automatically. Request logs include a trace ID, local principal/workspace, route, status, and
+duration. Chat logs identify retrieval, document authorization, and model-generation stages.
+
+`log_query_text` controls whether the full submitted query is written to the log. It is enabled
+in the local example to meet the development logging requirement, but queries may contain
+personal or confidential data; disable it before handling real customer data unless query
+retention has been explicitly approved.
 
 ## Current local-console scope
 

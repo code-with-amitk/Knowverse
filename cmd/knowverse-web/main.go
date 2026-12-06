@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -11,9 +13,34 @@ import (
 
 	"github.com/code-with-amitk/knowverse/internal/console"
 	"github.com/code-with-amitk/knowverse/internal/models"
+	"github.com/code-with-amitk/knowverse/internal/observability"
 )
 
 func main() {
+	loggingConfigPath := envOr("KNOWVERSE_LOG_CONFIG", "configs/logging.json")
+	loggingConfig, err := observability.LoadLoggingConfig(loggingConfigPath)
+	if err != nil {
+		log.Fatalf("configure logging: %v", err)
+	}
+	logger, closeLogs, err := observability.NewLogger(loggingConfig)
+	if err != nil {
+		log.Fatalf("initialize logging: %v", err)
+	}
+	defer func() {
+		if err := closeLogs(); err != nil {
+			logger.Error("close log file", "error", err)
+		}
+	}()
+	slog.SetDefault(logger)
+	log.SetFlags(0)
+	log.SetOutput(slog.NewLogLogger(logger.Handler(), slog.LevelInfo).Writer())
+	logger.Info("logging configured",
+		"backend", loggingConfig.Backend,
+		"file_path", loggingConfig.FilePath,
+		"level", loggingConfig.Level,
+		"log_query_text", loggingConfig.LogQueryText,
+	)
+
 	config := models.DefaultConfig()
 	config.Provider = envOr("KNOWVERSE_MODEL_PROVIDER", config.Provider)
 	config.Model = envOr("KNOWVERSE_MODEL_NAME", config.Model)
@@ -22,25 +49,55 @@ func main() {
 	config.EmbeddingBaseURL = envOr("KNOWVERSE_EMBEDDING_BASE_URL", "")
 	config.ExternalAllowed = strings.EqualFold(os.Getenv("KNOWVERSE_EXTERNAL_MODELS_ALLOWED"), "true")
 	config.ExternalAPIKeyEnv = os.Getenv("KNOWVERSE_MODEL_API_KEY_ENV")
+	logger.Info("model configuration loaded",
+		"provider", config.Provider,
+		"generation_model", config.Model,
+		"embedding_model", config.EmbeddingModel,
+	)
 	provider, err := models.NewProvider(config)
 	if err != nil {
 		log.Fatalf("configure model provider: %v", err)
 	}
-	app, err := console.New(provider)
+	if config.Provider == "ollama" {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		installed, missing, inventoryErr := ollamaModelInventory(
+			ctx, &http.Client{Timeout: 2 * time.Second}, config.BaseURL,
+			[]string{config.Model, config.EmbeddingModel},
+		)
+		cancel()
+		if inventoryErr != nil {
+			logger.Warn("Ollama model inventory unavailable",
+				"configured_models", []string{config.Model, config.EmbeddingModel},
+				"error", inventoryErr,
+			)
+		} else if len(missing) > 0 {
+			logger.Warn("configured Ollama models are missing",
+				"configured_models", []string{config.Model, config.EmbeddingModel},
+				"installed_models", installed,
+				"missing_models", missing,
+			)
+		} else {
+			logger.Info("configured Ollama models are installed",
+				"configured_models", []string{config.Model, config.EmbeddingModel},
+				"installed_models", installed,
+			)
+		}
+	}
+	app, err := console.NewWithLogger(provider, logger, loggingConfig.LogQueryText)
 	if err != nil {
 		log.Fatalf("initialize console: %v", err)
 	}
-	address := envOr("KNOWVERSE_WEB_ADDR", "127.0.0.1:8080")
+	address := envOr("KNOWVERSE_WEB_ADDR", "127.0.0.1:8093")
 	if err := validateLoopbackAddress(address); err != nil {
 		log.Fatalf("unsafe console address: %v", err)
 	}
 	server := &http.Server{
-		Addr: address, Handler: app.LocalDevelopmentMiddleware(app.Handler()),
+		Addr: address, Handler: app.LocalDevelopmentMiddleware(app.RequestLoggingMiddleware(app.Handler())),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 90 * time.Second, IdleTimeout: 60 * time.Second,
 		MaxHeaderBytes: 1 << 20,
 	}
-	log.Printf("Knowverse local console at http://%s", address)
+	logger.Info("Knowverse local console starting", "address", address)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("serve local console: %v", err)
 	}

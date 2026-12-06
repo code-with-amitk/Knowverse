@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"log/slog"
 	"mime"
 	"net"
 	"net/http"
@@ -33,18 +34,27 @@ const maxUploadBytes = 20 << 20
 var webFiles embed.FS
 
 type Server struct {
-	provider   models.Provider
-	index      *retrieval.Index
-	authorizer *security.Authorizer
-	repository *domain.MemoryRepository
-	mux        *http.ServeMux
-	static     http.Handler
-	indexPage  []byte
+	provider     models.Provider
+	index        *retrieval.Index
+	authorizer   *security.Authorizer
+	repository   *domain.MemoryRepository
+	mux          *http.ServeMux
+	static       http.Handler
+	indexPage    []byte
+	logger       *slog.Logger
+	logQueryText bool
 }
 
 func New(provider models.Provider) (*Server, error) {
+	return NewWithLogger(provider, slog.Default(), false)
+}
+
+func NewWithLogger(provider models.Provider, logger *slog.Logger, logQueryText bool) (*Server, error) {
 	if provider == nil {
 		return nil, errors.New("model provider is required")
+	}
+	if logger == nil {
+		return nil, errors.New("logger is required")
 	}
 	repository := domain.NewMemoryRepository()
 	now := time.Now().UTC()
@@ -101,7 +111,7 @@ func New(provider models.Provider) (*Server, error) {
 		provider: provider, index: retrieval.NewIndex(),
 		authorizer: security.NewAuthorizer(repository), repository: repository,
 		mux: http.NewServeMux(), static: http.FileServer(http.FS(staticFiles)),
-		indexPage: indexPage,
+		indexPage: indexPage, logger: logger, logQueryText: logQueryText,
 	}
 	server.routes()
 	return server, nil
@@ -270,26 +280,52 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	auth, err := security.FromContext(r.Context())
 	if err != nil {
+		s.logger.WarnContext(r.Context(), "chat authorization context missing", "component", "console.chat")
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	attributes := []any{
+		"component", "console.chat",
+		"trace_id", auth.TraceID,
+		"tenant_id", auth.Scope.TenantID,
+		"workspace_id", auth.Scope.WorkspaceID,
+		"principal_id", auth.PrincipalID,
+	}
 	if _, err := s.authorizer.Authorize(auth, "", domain.PermissionRead); err != nil {
+		s.logger.WarnContext(r.Context(), "chat authorization denied",
+			withLogAttributes(attributes, "error", err)...)
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	s.logger.InfoContext(r.Context(), "chat authorization allowed", attributes...)
 	var request struct {
 		Query string `json:"query"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&request); err != nil {
+		s.logger.WarnContext(r.Context(), "chat request invalid",
+			withLogAttributes(attributes, "error", err)...)
 		http.Error(w, "invalid chat request", http.StatusBadRequest)
 		return
 	}
 	if strings.TrimSpace(request.Query) == "" {
+		s.logger.WarnContext(r.Context(), "chat request has empty query", attributes...)
 		http.Error(w, "query is required", http.StatusBadRequest)
 		return
 	}
+	queryAttributes := append([]any{}, attributes...)
+	queryAttributes = append(queryAttributes, "query_chars", utf8.RuneCountInString(request.Query))
+	if s.logQueryText {
+		queryAttributes = append(queryAttributes, "query_text", request.Query)
+	}
+	s.logger.InfoContext(r.Context(), "customer query received", queryAttributes...)
+	s.logger.InfoContext(r.Context(), "chat component started",
+		withLogAttributes(attributes, "component_name", "retrieval", "stage", "embedding_and_search")...)
+	retrievalStarted := time.Now()
 	candidates, err := s.index.Retrieve(r.Context(), s.provider, auth.Scope, request.Query, 6)
 	if errors.Is(err, retrieval.ErrNoEvidence) {
+		s.logger.InfoContext(r.Context(), "chat component completed",
+			withLogAttributes(attributes, "component_name", "retrieval", "result", "no_evidence",
+				"duration_ms", time.Since(retrievalStarted).Milliseconds())...)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"answer":    "I couldn't find relevant information in this workspace.",
 			"citations": []retrieval.Citation{}, "no_evidence": true,
@@ -297,15 +333,24 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		s.logger.ErrorContext(r.Context(), "chat component failed",
+			withLogAttributes(attributes, "component_name", "retrieval", "error", err,
+				"duration_ms", time.Since(retrievalStarted).Milliseconds())...)
 		http.Error(w, "retrieval failed: "+err.Error(), http.StatusBadGateway)
 		return
 	}
+	s.logger.InfoContext(r.Context(), "chat component completed",
+		withLogAttributes(attributes, "component_name", "retrieval", "candidate_count", len(candidates),
+			"duration_ms", time.Since(retrievalStarted).Milliseconds())...)
 	authorized := make([]retrieval.Candidate, 0, len(candidates))
 	for _, candidate := range candidates {
 		if _, authErr := s.authorizer.Authorize(auth, candidate.Chunk.DocumentID, domain.PermissionRead); authErr == nil {
 			authorized = append(authorized, candidate)
 		}
 	}
+	s.logger.InfoContext(r.Context(), "chat component completed",
+		withLogAttributes(attributes, "component_name", "document_authorization",
+			"candidate_count", len(candidates), "authorized_count", len(authorized))...)
 	if len(authorized) == 0 {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"answer":    "I couldn't find relevant information in this workspace.",
@@ -314,6 +359,9 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prompt := buildPrompt(request.Query, authorized)
+	s.logger.InfoContext(r.Context(), "chat component started",
+		withLogAttributes(attributes, "component_name", "model_generation")...)
+	generationStarted := time.Now()
 	answer, usage, err := s.provider.Generate(
 		r.Context(),
 		"Answer only from the provided workspace excerpts. If they do not contain the answer, say so. "+
@@ -322,9 +370,15 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		prompt,
 	)
 	if err != nil {
+		s.logger.ErrorContext(r.Context(), "chat component failed",
+			withLogAttributes(attributes, "component_name", "model_generation", "error", err,
+				"duration_ms", time.Since(generationStarted).Milliseconds())...)
 		http.Error(w, "answer generation failed: "+err.Error(), http.StatusBadGateway)
 		return
 	}
+	s.logger.InfoContext(r.Context(), "chat component completed",
+		withLogAttributes(attributes, "component_name", "model_generation", "provider", usage.Provider,
+			"model", usage.Model, "duration_ms", time.Since(generationStarted).Milliseconds())...)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"answer": answer, "citations": retrieval.Citations(authorized),
 		"usage": usage, "no_evidence": false,
@@ -387,11 +441,14 @@ func (s *Server) LocalDevelopmentMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, err := net.SplitHostPort(r.RemoteAddr)
 		if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
+			s.logger.WarnContext(r.Context(), "request rejected: non-loopback client",
+				"method", r.Method, "path", r.URL.Path, "remote_addr", r.RemoteAddr)
 			http.Error(w, "local development server only accepts loopback clients", http.StatusForbidden)
 			return
 		}
 		traceID, err := randomID()
 		if err != nil {
+			s.logger.ErrorContext(r.Context(), "request trace creation failed", "error", err)
 			http.Error(w, "could not create request trace", http.StatusInternalServerError)
 			return
 		}
@@ -412,6 +469,59 @@ func (s *Server) LocalDevelopmentMiddleware(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
+
+func (s *Server) RequestLoggingMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now()
+		response := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		auth, _ := security.FromContext(r.Context())
+		attributes := []any{
+			"method", r.Method,
+			"path", r.URL.Path,
+			"trace_id", auth.TraceID,
+			"tenant_id", auth.Scope.TenantID,
+			"workspace_id", auth.Scope.WorkspaceID,
+			"principal_id", auth.PrincipalID,
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/" {
+			s.logger.InfoContext(r.Context(), "webui opened", attributes...)
+		}
+		next.ServeHTTP(response, r)
+		s.logger.InfoContext(r.Context(), "http request completed",
+			withLogAttributes(attributes, "status", response.status,
+				"duration_ms", time.Since(started).Milliseconds())...)
+	})
+}
+
+func withLogAttributes(attributes []any, additions ...any) []any {
+	result := make([]any, 0, len(attributes)+len(additions))
+	result = append(result, attributes...)
+	return append(result, additions...)
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (w *statusRecorder) WriteHeader(status int) {
+	if w.wroteHeader {
+		return
+	}
+	w.wroteHeader = true
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *statusRecorder) Write(data []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(data)
+}
+
+func (w *statusRecorder) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func randomID() (string, error) {
 	buffer := make([]byte, 16)

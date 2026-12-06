@@ -1,0 +1,6 @@
+{
+  "backend": "file",
+  "file_path": "logs/knowverse.log",
+  "level": "info",
+  "log_query_text": true
+}

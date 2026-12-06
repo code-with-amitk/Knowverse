@@ -3,12 +3,16 @@
 
 = Knowverse
 
-== What is this Product
-This is multi-tenant Enterprise RAG (Retrieval-Augmented Generation) platform that can be adopted by organizations across different industries(Eg: Education(Schools), Software, Real Estate(Housing Socities, Builders) etc) without requiring them to build and maintain their own dedicated AI/RAG engineering teams.
+- A multi-tenant Enterprise RAG (Retrieval-Augmented Generation) platform that can be adopted by organizations across different industries(Eg: Education(Schools), Software, Real Estate(Housing Socities, Builders) etc) without requiring them to build and maintain their own dedicated AI/RAG engineering teams.
+- Knowverse makes enterprise knowledge retrieval, understanding, and intelligence available as a configurable product.
+- Any organization can connect their existing data sources, upload documents, configure its knowledge workspace, and immediately start asking questions about its organizational information.
+- Start the frontend Webui
+```
+> go run .\cmd\knowverse-web
+2026/12/06 19:04:47 Knowverse local console at http://127.0.0.1:8093
+```
 
-Knowverse makes enterprise knowledge retrieval, understanding, and intelligence available as a configurable product.
-
-Any organization can connect their existing data sources, upload documents, configure its knowledge workspace, and immediately start asking questions about its organizational information.
+image::/images/webui.png[Diagram]
 
 == Customers, Their data, Queries
 

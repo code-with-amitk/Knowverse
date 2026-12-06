@@ -1,14 +1,17 @@
 package console
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/code-with-amitk/knowverse/internal/domain"
 	"github.com/code-with-amitk/knowverse/internal/models"
 )
 
@@ -145,5 +148,81 @@ func TestAnswerFeedbackIsAcceptedWithLocalContext(t *testing.T) {
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("feedback rejected: status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+func TestChatLogsQueryAndBackendComponents(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	server, err := NewWithLogger(fakeProvider{}, logger, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = server.index.AddText(context.Background(), fakeProvider{},
+		domain.Scope{TenantID: "local-tenant", WorkspaceID: "default"},
+		"document-1", "version-1", "source-1", "test", "private invoice question", 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := server.LocalDevelopmentMiddleware(server.RequestLoggingMiddleware(server.Handler()))
+	query := "private invoice question"
+	request := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"query":"`+query+`"}`))
+	request.RemoteAddr = "127.0.0.1:12345"
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("chat failed: status=%d body=%s", response.Code, response.Body.String())
+	}
+	for _, expected := range []string{
+		query,
+		`"component_name":"retrieval"`,
+		`"component_name":"document_authorization"`,
+		`"component_name":"model_generation"`,
+	} {
+		if !strings.Contains(logs.String(), expected) {
+			t.Errorf("expected chat logs to contain %q; logs: %s", expected, logs.String())
+		}
+	}
+}
+
+func TestChatCanOmitQueryTextFromLogs(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	server, err := NewWithLogger(fakeProvider{}, logger, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := server.LocalDevelopmentMiddleware(server.RequestLoggingMiddleware(server.Handler()))
+	query := "private invoice question"
+	request := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"query":"`+query+`"}`))
+	request.RemoteAddr = "127.0.0.1:12345"
+	request.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+	if strings.Contains(logs.String(), query) {
+		t.Fatalf("query text should not be logged when disabled: %s", logs.String())
+	}
+	if !strings.Contains(logs.String(), `"query_chars"`) {
+		t.Fatalf("query metadata was not logged: %s", logs.String())
+	}
+}
+
+func TestOpeningWebUIIsLogged(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	server, err := NewWithLogger(fakeProvider{}, logger, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := server.LocalDevelopmentMiddleware(server.RequestLoggingMiddleware(server.Handler()))
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.RemoteAddr = "127.0.0.1:12345"
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("opening UI failed: status=%d", response.Code)
+	}
+	if !strings.Contains(logs.String(), `"msg":"webui opened"`) {
+		t.Fatalf("opening UI event was not logged: %s", logs.String())
 	}
 }
