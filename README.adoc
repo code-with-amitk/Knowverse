@@ -54,9 +54,53 @@ The product will support following capabilities such as:
 - [Architecture](docs/architecture.md)
 - [Core domain](docs/core-domain.md)
 - [Tenant isolation](docs/multi-tenancy.md)
+- [Identity and authorization](docs/security.md)
 - [Interfaces](docs/interfaces.md)
 - [Ingestion](docs/ingestion.md)
+- [Ingestion migration](docs/migrations/003-ingestion.md)
 - [Retrieval](docs/retrieval.md)
 - [Model abstraction](docs/model-abstraction.md)
+- [Run the local console](docs/local-console.md)
 - [Deployment](docs/deployment.md)
 - [Roadmap](docs/roadmap.md)
+
+== Repository Layout
+
+- `cmd/` contains Go executable entry points.
+- `internal/` contains Go application packages and service boundaries.
+- `pkg/contracts/` contains shared API and interface contracts.
+- `migrations/` contains database migrations.
+- `configs/` contains environment-independent configuration schemas and examples.
+- `services/document-processing/` contains Python document, OCR, vision, and media workers.
+- `deployments/` contains Docker and Helm deployment assets.
+- `tests/` contains unit, integration, and end-to-end suites.
+- `docs/` contains architecture, ownership, design decisions, and operating guidance.
+
+== Local Development Prerequisites
+
+Required tools:
+
+- Go 1.24 or newer
+- Python 3.10 or newer
+- GNU Make
+- Git
+
+Copy `.env.example` to `.env` for local overrides. The template contains placeholders only;
+never commit real credentials. The application currently validates the environment contract but
+has no production services.
+
+Run the foundation build and tests:
+
+[source,shell]
+----
+make test-foundation
+make build-go
+----
+
+Formatting and lint conventions:
+
+- Go source is formatted with `gofmt`; Go checks use `go test -race` and `go vet`.
+- Python source uses the Ruff-compatible settings in `services/document-processing/pyproject.toml`,
+  with unit tests discovered through `unittest`.
+- Coverage is collected by the Go test target. Python coverage is configured at 80 percent and
+  should be run in integration/feature phases when implementation code is added.
