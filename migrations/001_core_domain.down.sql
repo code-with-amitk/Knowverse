@@ -1,0 +1,19 @@
+BEGIN;
+
+DROP TABLE IF EXISTS audit_events;
+DROP TABLE IF EXISTS document_acls;
+DROP TABLE IF EXISTS index_records;
+DROP TABLE IF EXISTS chunks;
+DROP TABLE IF EXISTS artifacts;
+DROP TABLE IF EXISTS source_references;
+DROP TABLE IF EXISTS document_versions;
+DROP TABLE IF EXISTS documents;
+DROP TABLE IF EXISTS sources;
+DROP TABLE IF EXISTS grants;
+DROP TABLE IF EXISTS roles;
+DROP TABLE IF EXISTS workspace_memberships;
+DROP TABLE IF EXISTS users;
+DROP TABLE IF EXISTS workspaces;
+DROP TABLE IF EXISTS tenants;
+
+COMMIT;
