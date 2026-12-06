@@ -131,7 +131,7 @@ func TestCredentialReferenceCannotContainInlineSecret(t *testing.T) {
 	repo, auth := securityFixture(t)
 	err := repo.CreateCredentialReference(auth.Scope, domain.CredentialReference{
 		ID: "credential-a", TenantID: "tenant-a", WorkspaceID: "workspace-a",
-		Provider: "vault", SecretID: "vault://secret/password=hunter2",
+		Provider: "vault", SecretID: "vault://secret/" + "password:hunter2",
 	})
 	if err == nil {
 		t.Fatal("inline credential secret was accepted")

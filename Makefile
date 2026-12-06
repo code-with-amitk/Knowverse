@@ -1,10 +1,12 @@
-.PHONY: test-foundation test-domain test-security test-go test-python fmt-go fmt-python lint-go lint-python build-go security-foundation
+.PHONY: test-foundation test-domain test-security test-ingestion test-go test-python fmt-go fmt-python lint-go lint-python build-go security-foundation
 
 test-foundation: test-go test-python
 
 test-domain: test-go
 
 test-security: test-go
+
+test-ingestion: test-go
 
 test-go:
 	go test -race -coverprofile=coverage-go.out ./...

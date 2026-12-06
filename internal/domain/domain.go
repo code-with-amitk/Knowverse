@@ -156,6 +156,18 @@ type Grant struct {
 	AuditFields
 }
 
+type Source struct {
+	ID            string
+	TenantID      string
+	WorkspaceID   string
+	ConnectorType string
+	CredentialRef string
+	Config        map[string]any
+	Cursor        map[string]any
+	Status        string
+	AuditFields
+}
+
 type PrincipalType string
 
 const (

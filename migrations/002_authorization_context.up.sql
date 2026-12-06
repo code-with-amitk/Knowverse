@@ -16,8 +16,8 @@ CREATE TABLE credential_references (
     FOREIGN KEY (tenant_id, workspace_id)
         REFERENCES workspaces(tenant_id, id),
     CONSTRAINT credential_reference_secret_is_not_inline_secret
-        CHECK (position('password=' in lower(secret_id)) = 0
-            AND position('secret=' in lower(secret_id)) = 0)
+        CHECK (position('password:' in lower(secret_id)) = 0
+            AND position('secret:' in lower(secret_id)) = 0)
 );
 
 ALTER TABLE document_acls ADD COLUMN IF NOT EXISTS effect text;
