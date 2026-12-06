@@ -194,6 +194,7 @@ CREATE TABLE document_acls (
     principal_type text NOT NULL CHECK (principal_type IN ('user', 'role', 'group')),
     principal_id uuid NOT NULL,
     permission text NOT NULL CHECK (permission IN ('read', 'write', 'admin', 'delete')),
+    effect text NOT NULL DEFAULT 'allow' CHECK (effect IN ('allow', 'deny')),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     deleted_at timestamptz,

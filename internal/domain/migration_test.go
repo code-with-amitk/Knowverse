@@ -39,3 +39,27 @@ func TestCoreDomainMigrationShape(t *testing.T) {
 		t.Error("migration transaction markers missing")
 	}
 }
+
+func TestAuthorizationMigrationShape(t *testing.T) {
+	up, err := os.ReadFile("../../migrations/002_authorization_context.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	down, err := os.ReadFile("../../migrations/002_authorization_context.down.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql := string(up)
+	if !strings.Contains(sql, "CREATE TABLE credential_references") {
+		t.Error("authorization migration missing credential references")
+	}
+	if !strings.Contains(sql, "effect text") || !strings.Contains(sql, "('allow', 'deny')") {
+		t.Error("authorization migration missing explicit ACL allow/deny effects")
+	}
+	if !strings.Contains(sql, "ENABLE ROW LEVEL SECURITY") {
+		t.Error("authorization migration missing credential RLS")
+	}
+	if !strings.Contains(string(down), "DROP TABLE IF EXISTS credential_references") {
+		t.Error("authorization down migration missing credential cleanup")
+	}
+}

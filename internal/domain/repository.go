@@ -24,6 +24,7 @@ type MemoryRepository struct {
 	indexes     map[string]*IndexRecord
 	acls        map[string]*DocumentACL
 	audits      []*AuditEvent
+	credentials map[string]*CredentialReference
 }
 
 func NewMemoryRepository() *MemoryRepository {
@@ -34,7 +35,7 @@ func NewMemoryRepository() *MemoryRepository {
 		documents: make(map[string]*Document), versions: make(map[string]*DocumentVersion),
 		sourceRefs: make(map[string]*SourceReference), artifacts: make(map[string]*Artifact),
 		chunks: make(map[string]*Chunk), indexes: make(map[string]*IndexRecord),
-		acls: make(map[string]*DocumentACL),
+		acls: make(map[string]*DocumentACL), credentials: make(map[string]*CredentialReference),
 	}
 }
 
@@ -394,6 +395,107 @@ func (r *MemoryRepository) CreateACL(scope Scope, acl DocumentACL) error {
 	}
 	r.acls[k] = &acl
 	return nil
+}
+
+func (r *MemoryRepository) GetMembership(scope Scope, userID string) (*Membership, error) {
+	k, err := key(scope, "")
+	if err != nil {
+		return nil, err
+	}
+	k = strings.TrimSuffix(k, "/")
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	m, ok := r.memberships[k+"/"+userID]
+	if !ok || m.IsDeleted() {
+		return nil, ErrNotFound
+	}
+	return m, nil
+}
+
+func (r *MemoryRepository) GetRole(scope Scope, roleID string) (*Role, error) {
+	tid, err := tenantKey(scope)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	role, ok := r.roles[tid+"/"+roleID]
+	if !ok || role.IsDeleted() {
+		return nil, ErrNotFound
+	}
+	return role, nil
+}
+
+func (r *MemoryRepository) GetGrant(scope Scope, principalID, roleID string) (*Grant, error) {
+	tid, err := tenantKey(scope)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, grant := range r.grants {
+		if grant.TenantID == tid &&
+			(grant.WorkspaceID == "" || grant.WorkspaceID == scope.WorkspaceID) &&
+			grant.PrincipalID == principalID &&
+			(grant.RoleID == roleID || roleID == "") &&
+			!grant.IsDeleted() {
+			return grant, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (r *MemoryRepository) MatchingACLs(scope Scope, documentID, principalID string, principalType PrincipalType) ([]DocumentACL, error) {
+	k, err := key(scope, documentID)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]DocumentACL, 0)
+	for _, acl := range r.acls {
+		if k == acl.TenantID+"/"+acl.WorkspaceID+"/"+acl.DocumentID &&
+			!acl.IsDeleted() &&
+			acl.PrincipalID == principalID &&
+			acl.PrincipalType == principalType {
+			out = append(out, *acl)
+		}
+	}
+	return out, nil
+}
+
+func (r *MemoryRepository) CreateCredentialReference(scope Scope, credential CredentialReference) error {
+	if err := scope.Validate(true); err != nil {
+		return err
+	}
+	if credential.TenantID != scope.TenantID || credential.WorkspaceID != scope.WorkspaceID {
+		return ErrTenantMismatch
+	}
+	if err := credential.Validate(); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	k := scope.TenantID + "/" + scope.WorkspaceID + "/" + credential.ID
+	if _, ok := r.credentials[k]; ok {
+		return ErrDuplicate
+	}
+	r.credentials[k] = &credential
+	return nil
+}
+
+func (r *MemoryRepository) GetCredentialReference(scope Scope, id string) (*CredentialReference, error) {
+	k, err := key(scope, id)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	credential, ok := r.credentials[k]
+	if !ok || credential.DeletedAt != nil {
+		return nil, ErrNotFound
+	}
+	return credential, nil
 }
 
 func (r *MemoryRepository) RecordAudit(scope Scope, event AuditEvent) error {

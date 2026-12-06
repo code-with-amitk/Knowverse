@@ -10,6 +10,8 @@ import (
 
 var (
 	ErrMissingScope           = errors.New("tenant and workspace scope are required")
+	ErrMissingPrincipal       = errors.New("authenticated principal is required")
+	ErrUnauthorized           = errors.New("authorization denied")
 	ErrTenantMismatch         = errors.New("cross-tenant relationship is not allowed")
 	ErrWorkspaceMismatch      = errors.New("workspace does not belong to tenant")
 	ErrInvalidTransition      = errors.New("invalid entity state transition")
@@ -179,8 +181,16 @@ type DocumentACL struct {
 	PrincipalType PrincipalType
 	PrincipalID   string
 	Permission    Permission
+	Effect        ACLEffect
 	AuditFields
 }
+
+type ACLEffect string
+
+const (
+	ACLEffectAllow ACLEffect = "allow"
+	ACLEffectDeny  ACLEffect = "deny"
+)
 
 type DocumentStatus string
 
@@ -320,4 +330,28 @@ type AuditEvent struct {
 	Reason      string
 	TraceID     string
 	AuditFields
+}
+
+type CredentialReference struct {
+	ID          string
+	TenantID    string
+	WorkspaceID string
+	Provider    string
+	SecretID    string
+	Revision    string
+	Status      string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	DeletedAt   *time.Time
+}
+
+func (c CredentialReference) Validate() error {
+	if c.TenantID == "" || c.WorkspaceID == "" || c.Provider == "" || c.SecretID == "" {
+		return ErrMissingScope
+	}
+	if strings.Contains(strings.ToLower(c.SecretID), "password") ||
+		strings.Contains(strings.ToLower(c.SecretID), "secret=") {
+		return errors.New("credential references must not contain plaintext secrets")
+	}
+	return nil
 }
