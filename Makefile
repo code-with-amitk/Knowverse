@@ -1,4 +1,4 @@
-.PHONY: test-foundation test-domain test-security test-ingestion test-go test-python fmt-go fmt-python lint-go lint-python build-go security-foundation
+.PHONY: test-foundation test-domain test-security test-ingestion test-processing test-retrieval test-models test-frontend test-go test-python fmt-go fmt-python lint-go lint-python build-go security-foundation web-console
 
 test-foundation: test-go test-python
 
@@ -7,6 +7,21 @@ test-domain: test-go
 test-security: test-go
 
 test-ingestion: test-go
+
+test-processing:
+	cd services/document-processing && PYTHONPATH=src python3 -m unittest discover -s tests -v
+
+test-retrieval:
+	go test -race ./internal/retrieval
+
+test-models:
+	go test -race ./internal/models
+
+test-frontend:
+	go test -race ./internal/console ./cmd/knowverse-web
+
+web-console:
+	go run ./cmd/knowverse-web
 
 test-go:
 	go test -race -coverprofile=coverage-go.out ./...

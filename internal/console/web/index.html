@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>Knowverse · Workspace</title>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <aside class="sidebar" aria-label="Workspace navigation">
+        <a class="brand" href="/" aria-label="Knowverse home">
+          <span class="brand-mark" aria-hidden="true">K</span>
+          <span>knowverse</span>
+        </a>
+        <div class="workspace-label">WORKSPACE</div>
+        <div class="workspace-switcher">
+          <span class="workspace-icon" aria-hidden="true">N</span>
+          <span><strong>Northstar</strong><small>Local workspace</small></span>
+          <span class="chevron" aria-hidden="true">⌄</span>
+        </div>
+        <nav>
+          <a class="nav-link" href="#sources"><span aria-hidden="true">▦</span> Knowledge sources</a>
+          <a class="nav-link active" href="#assistant"><span aria-hidden="true">✦</span> Ask Knowverse</a>
+          <a class="nav-link" href="#activity"><span aria-hidden="true">◷</span> Activity</a>
+        </nav>
+        <div class="sidebar-bottom">
+          <span class="status-dot"></span><span>Private local session</span>
+          <small>Models run with Ollama on this machine.</small>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <div class="breadcrumb">Workspace <span>/</span> <strong>Overview</strong></div>
+          <div class="profile" aria-label="Local user">A</div>
+        </header>
+
+        <section class="welcome">
+          <div>
+            <p class="eyebrow">YOUR KNOWLEDGE, CONNECTED</p>
+            <h1>Good afternoon, Alex <span aria-hidden="true">✳</span></h1>
+            <p class="subtitle">Bring your team's knowledge together, then ask better questions.</p>
+          </div>
+          <div class="welcome-art" aria-hidden="true">
+            <div class="orbit orbit-one"></div><div class="orbit orbit-two"></div>
+            <div class="orbit-core">✦</div><span class="orbit-node node-one">文</span>
+            <span class="orbit-node node-two">↗</span><span class="orbit-node node-three">▤</span>
+          </div>
+        </section>
+
+        <section class="stats" aria-label="Workspace summary">
+          <article class="stat-card"><span class="stat-icon purple">▤</span><div><strong id="doc-count">0</strong><small>Documents indexed</small></div></article>
+          <article class="stat-card"><span class="stat-icon green">◉</span><div><strong>Local</strong><small>Model provider</small></div></article>
+          <article class="stat-card"><span class="stat-icon amber">◷</span><div><strong id="status-label">Ready</strong><small>Workspace status</small></div></article>
+        </section>
+
+        <section class="content-grid">
+          <div class="primary-column">
+            <section class="panel source-panel" id="sources">
+              <div class="panel-heading">
+                <div><p class="eyebrow">GET STARTED</p><h2>Connect your knowledge</h2></div>
+                <span class="step-badge">STEP 1</span>
+              </div>
+              <p class="panel-description">Add files now. Knowledge hub OAuth integrations become available once configured by your administrator.</p>
+              <div class="source-grid" id="source-list" aria-live="polite">
+                <div class="source-card upload-card">
+                  <div class="source-logo upload-logo" aria-hidden="true">↑</div>
+                  <div><strong>Upload files</strong><small>TXT, CSV, Markdown, PDF, Office · media needs configured adapters · up to 20 MB</small></div>
+                  <label class="button button-outline" for="file-input">Choose files</label>
+                  <input id="file-input" type="file" multiple accept=".txt,.csv,.md,.log,.pdf,.docx,.xlsx,.png,.jpg,.jpeg,.tif,.tiff,.mp3,.wav,.mp4,.mov,text/plain,text/csv,application/pdf" />
+                </div>
+                <div class="source-card upload-card">
+                  <div class="source-logo folder-logo" aria-hidden="true">▱</div>
+                  <div><strong>Upload a folder</strong><small>Select a folder to upload supported files</small></div>
+                  <label class="button button-outline" for="folder-input">Choose folder</label>
+                  <input id="folder-input" type="file" multiple webkitdirectory directory accept=".txt,.csv,.md,.log,.pdf,.docx,.xlsx,.png,.jpg,.jpeg,.tif,.tiff,.mp3,.wav,.mp4,.mov,text/plain,text/csv,application/pdf" />
+                </div>
+              </div>
+              <div class="connector-list" id="connectors" aria-label="Available connectors"></div>
+              <div id="upload-status" class="inline-status" role="status" aria-live="polite"></div>
+            </section>
+
+            <section class="panel assistant-panel" id="assistant">
+              <div class="panel-heading">
+                <div><p class="eyebrow">YOUR KNOWLEDGE ASSISTANT</p><h2>Ask a question</h2></div>
+                <span class="model-badge"><span></span> Ollama · local</span>
+              </div>
+              <div class="chat-box">
+                <div class="assistant-avatar" aria-hidden="true">✦</div>
+                <div class="assistant-message">
+                  <strong>Knowverse assistant</strong>
+                  <p>Hi Alex! Upload TXT, CSV, or Markdown files, then ask a question. Answers are grounded in your indexed workspace and include source citations.</p>
+                  <div id="conversation" class="conversation" aria-live="polite"></div>
+                </div>
+              </div>
+              <form id="chat-form" class="chat-form">
+                <label class="sr-only" for="question">Ask your workspace</label>
+                <input id="question" name="question" placeholder="Ask anything about your knowledge..." autocomplete="off" required />
+                <button class="send-button" type="submit" aria-label="Send question">↑</button>
+              </form>
+              <p class="privacy-note"><span aria-hidden="true">◇</span> Answers use local models. Always verify important information against its cited source.</p>
+            </section>
+          </div>
+
+          <aside class="side-column">
+            <section class="panel activity-panel" id="activity">
+              <div class="panel-heading compact"><h2>Recent activity</h2><button class="text-button" type="button" id="clear-activity">Clear</button></div>
+              <div id="activity-list" class="activity-list">
+                <div class="empty-activity"><span aria-hidden="true">◷</span><p>Your workspace activity will appear here.</p></div>
+              </div>
+            </section>
+            <section class="tip-card">
+              <span class="tip-icon" aria-hidden="true">✦</span>
+              <p class="eyebrow">A QUICK TIP</p>
+              <h3>Better questions, better answers</h3>
+              <p>Ask specific questions and include names, dates, or topics to help Knowverse find the right information.</p>
+              <a href="#assistant">Try asking a question <span aria-hidden="true">→</span></a>
+            </section>
+            <div class="local-note"><span aria-hidden="true">⌂</span><p><strong>Local demo</strong><br />Files and index are held in memory and cleared when the server stops.</p></div>
+          </aside>
+        </section>
+        <footer>Knowverse <span>·</span> Local development console <span>·</span> <a href="https://github.com/code-with-amitk/Knowverse">Documentation</a></footer>
+      </main>
+    </div>
+    <script src="/app.js" defer></script>
+  </body>
+</html>
