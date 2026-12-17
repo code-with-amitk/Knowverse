@@ -4,107 +4,18 @@
 = Knowverse
 
 - A multi-tenant Enterprise RAG (Retrieval-Augmented Generation) platform that can be adopted by organizations across different industries(Eg: Education(Schools), Software, Real Estate(Housing Socities, Builders) etc) without requiring them to build and maintain their own dedicated AI/RAG engineering teams.
-- Knowverse makes enterprise knowledge retrieval, understanding, and intelligence available as a configurable product.
 - Any organization can connect their existing data sources, upload documents, configure its knowledge workspace, and immediately start asking questions about its organizational information.
 - Start the frontend Webui
 ```
+make test-foundation
+make build-go
+
 > go run .\cmd\knowverse-web
 2026/12/06 19:04:47 Knowverse local console at http://127.0.0.1:8093
 ```
 
 image::/images/webui.png[Diagram]
 
-== Customers, Their data, Queries
-
-|===
-|Customer|Data|Example of Query
-
-|Housing societies and property management organizations
-|maintenance receipts, vendor invoices, purchase bills, meeting minutes, photographs, videos, and financial records
-|historical expenses, vendor payments, maintenance collections, and previous decisions
-
-|Educational Institutions
-|Student databases: Academic reports, attendance records, fee receipts, and examination results
-|Retrieve student performance information, Generate attendance and fee collection summaries
-
-|Agriculture and Chemical Companies
-|pesticide documentation, product labels, research papers, safety documentation, and application guidelines
-|Retrieve information about products, crops, diseases, and approved application instructions
-
-|Technology Companies
-|Confluence, Google Drive, Slack, GitHub, and internal documentation repositories
-|Retrieve architecture decisions, incident reports, design documents, and historical engineering discussions
-
-|===
-
-
-== Beyond Basic ChatBot (Knowledge Retrieval to Knowledge Intelligence)
-
-The product will support following capabilities such as:
-
-- Financial summaries.
-- Historical comparisons.
-- Trend analysis.
-- Duplicate document and invoice detection.
-- Automated reports.
-- Alerts and notifications.
-- Business-specific workflows.
-- Scheduled knowledge summaries.
-- Cross-document reasoning.
-- Structured data analytics.
-
 == Documentation
-
-- [Architecture](docs/architecture.md)
-- [Core domain](docs/core-domain.md)
-- [Tenant isolation](docs/multi-tenancy.md)
-- [Identity and authorization](docs/security.md)
-- [Interfaces](docs/interfaces.md)
-- [Ingestion](docs/ingestion.md)
-- [Ingestion migration](docs/migrations/003-ingestion.md)
-- [Retrieval](docs/retrieval.md)
-- [Model abstraction](docs/model-abstraction.md)
-- [Run the local console](docs/local-console.md)
-- [Deployment](docs/deployment.md)
-- [Roadmap](docs/roadmap.md)
-
-== Repository Layout
-
-- `cmd/` contains Go executable entry points.
-- `internal/` contains Go application packages and service boundaries.
-- `pkg/contracts/` contains shared API and interface contracts.
-- `migrations/` contains database migrations.
-- `configs/` contains environment-independent configuration schemas and examples.
-- `services/document-processing/` contains Python document, OCR, vision, and media workers.
-- `deployments/` contains Docker and Helm deployment assets.
-- `tests/` contains unit, integration, and end-to-end suites.
-- `docs/` contains architecture, ownership, design decisions, and operating guidance.
-
-== Local Development Prerequisites
-
-Required tools:
-
-- Go 1.24 or newer
-- Python 3.10 or newer
-- GNU Make
-- Git
-
-Copy `.env.example` to `.env` for local overrides. The template contains placeholders only;
-never commit real credentials. The application currently validates the environment contract but
-has no production services.
-
-Run the foundation build and tests:
-
-[source,shell]
-----
-make test-foundation
-make build-go
-----
-
-Formatting and lint conventions:
-
-- Go source is formatted with `gofmt`; Go checks use `go test -race` and `go vet`.
-- Python source uses the Ruff-compatible settings in `services/document-processing/pyproject.toml`,
-  with unit tests discovered through `unittest`.
-- Coverage is collected by the Go test target. Python coverage is configured at 80 percent and
-  should be run in integration/feature phases when implementation code is added.
+- link:./docs/architecture.adoc[Architecture]
+- link:/docs/Usecases.adoc[Usecases]
