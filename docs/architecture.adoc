@@ -88,6 +88,7 @@ flowchart LR
 | Query and Retrieval Service | Coordinates authorized retrieval, filtering, reranking, context assembly, generation, and citations. |
 | Model Gateway | Provides a provider-neutral interface for embedding, reranking, and generation models; applies provider policy, timeout, and cost controls. |
 | Audit Service / Observability platform | Audit Service persists tenant-scoped audit records; the observability platform collects metrics, structured logs, traces, and service health. |
+|===
 
 - Use synchronous HTTP/gRPC for request/response operations such as authorization and catalog lookups. Use RabbitMQ for asynchronous ingestion events.
 - Events carry tenant/workspace IDs, entity IDs, version, trace ID, and idempotency key; keep document text and secrets out of queue payloads.
