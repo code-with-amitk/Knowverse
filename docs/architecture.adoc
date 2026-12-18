@@ -6,7 +6,6 @@
 == Service Architecture
 
 ```mermaid
-
 flowchart LR
     Customer["Customer Browser / Web UI"]
 
@@ -121,19 +120,18 @@ flowchart LR
 == Tenant isolation and reliability
 
 - Every tenant-owned row carries `tenant_id`; workspace-owned rows also carry `workspace_id`.
-- Apply tenant and workspace predicates in application queries. Set tenant context with transaction-scoped settings such
-  as `SET LOCAL app.tenant_id = ...`; use service roles that cannot bypass RLS.
+- Apply tenant and workspace predicates in application queries. 
 - Never trust a tenant ID supplied only in a request body. Derive the effective tenant and principal
   from the authenticated identity and validate workspace membership.
-- Enforce document ACLs before chunk text reaches reranking or a model. Vector namespaces or
-  tenant-filtered search alone do not replace authorization checks.
 - Use an outbox/inbox or equivalent idempotent publication/consumption pattern so a database
   commit and event delivery cannot silently diverge. Make retries safe with tenant-scoped
   idempotency keys.
 - Redis, queues, vector indexes, and search indexes are not authoritative. Rebuild or reconcile them
   from PostgreSQL metadata and object storage.
 
-## Flow 1: Customer Onboarding
+== Flows
+
+=== Customer Onboarding
 
 ```mermaid
 sequenceDiagram
@@ -174,7 +172,7 @@ sequenceDiagram
   configuration and validate it through the identity integration; never store client secrets
   directly in PostgreSQL.
 
-## Flow 2: Customer Uploads a Document
+=== Customer Uploads a Document
 
 ```mermaid
 sequenceDiagram
@@ -252,7 +250,7 @@ sequenceDiagram
 - The ingestion job state is authoritative in PostgreSQL. RabbitMQ messages are notifications and
   work delivery, not the only copy of job state.
 
-## Flow 3: Customer Queries the Knowledge Base
+=== Customer Queries the Knowledge Base
 
 ```mermaid
 sequenceDiagram
@@ -321,7 +319,7 @@ Redis can hold rate-limit counters and carefully scoped, short-lived policy/conf
 Do not cache answers by default; if answer caching is later introduced, its key and invalidation
 must account for tenant, workspace, principal permissions, document versions, and ACL changes.
 
-## Deployment and Operations
+== Deployment and Operations
 
 - Deploy services independently with versioned HTTP/gRPC contracts and versioned event schemas.
   Keep the monorepo and shared contract tests; do not make services depend on each other's
