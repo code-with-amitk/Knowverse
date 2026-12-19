@@ -10,6 +10,7 @@ flowchart LR
     Customer["Customer Browser / Web UI"]
 
     IdP["1. External OIDC Identity Provider"]
+    Ingress["Kubernetes Ingress / Load Balancer<br>External TLS Termination"]
     Gateway["2. API Gateway / BFF"]
 
     subgraph Services["Application Services"]
@@ -18,6 +19,7 @@ flowchart LR
         Catalog["5. Document Catalog Service"]
         Ingestion["6. Ingestion Orchestrator"]
         Connectors["Optional: Connector Workers"]
+        Outbox["Transactional Outbox Publisher"]
         Processor["7. Document Processing Worker"]
         Indexer["8. Indexing and Embedding Service"]
         Query["9. Query and Retrieval Service"]
@@ -36,37 +38,44 @@ flowchart LR
     Providers["Embedding / Reranking / LLM Providers"]
 
     Customer --> IdP
-    IdP --> Gateway
-    Customer --> Gateway
+    IdP --> Customer
+    Customer -->|HTTPS / HTTP JSON| Ingress
+    Ingress -->|HTTP JSON| Gateway
+    Gateway -->|OIDC discovery / keys| IdP
 
-    Gateway --> Access
-    Gateway --> Upload
-    Gateway --> Query
+    Gateway -->|HTTP JSON| Access
+    Gateway -->|HTTP JSON| Upload
+    Gateway -->|HTTP JSON| Query
 
-    Upload --> S3
-    Upload --> Catalog
-    Upload --> MQ
+    Upload -->|HTTP JSON| Catalog
+    Upload -->|original object| S3
+    Upload -->|session + outbox transaction| PG
+    PG -->|pending outbox records| Outbox
+    Outbox -->|versioned event| MQ
 
     Connectors --> MQ
-    MQ --> Ingestion
-    Ingestion --> Catalog
-    Ingestion --> MQ
-    MQ --> Processor
+    MQ -->|upload.completed| Ingestion
+    Ingestion -->|HTTP JSON| Catalog
+    Ingestion -->|processing / indexing jobs| MQ
+    MQ -->|processing job| Processor
     Processor <--> S3
-    Processor --> MQ
-    MQ --> Indexer
+    Processor -->|processed artifact event| MQ
+    MQ -->|document.processed| Ingestion
+    MQ -->|document.indexing.requested| Indexer
+    Indexer -->|indexed status event| MQ
+    MQ -->|job status| Ingestion
 
-    Indexer --> Catalog
+    Indexer -->|HTTP JSON| Catalog
     Indexer <--> S3
-    Indexer --> Model
+    Indexer -->|HTTP JSON| Model
     Model <--> Providers
 
-    Query --> Access
-    Query --> Catalog
-    Query --> Indexer
-    Query --> Model
+    Query -->|HTTP JSON| Access
+    Query -->|HTTP JSON| Catalog
+    Query -->|HTTP JSON| Indexer
+    Query -->|HTTP JSON| Model
 
-    Services --> PG
+    Services -->|owned schema only| PG
     Access --> Redis
     Query --> Redis
 
@@ -78,7 +87,7 @@ flowchart LR
 
 |===
 | Service | Responsibilities |
-| API Gateway / BFF | TLS and request boundaries, token validation, routing, request IDs, and rate limits. It owns no business data. |
+| API Gateway / BFF | Application request boundary, token validation, routing, request IDs, and rate limits. It owns no business data. External TLS terminates at the ingress/load balancer. |
 | Tenant and Access Service | Tenant/workspace onboarding, memberships, roles, grants, document ACL decisions, and tenant-scoped authorization. Integrates with the external OIDC provider. |
 | Upload Service | Validates upload authorization, creates short-lived object upload URLs, tracks upload sessions, and confirms completed uploads. |
 | Document Catalog Service | Owns source and document metadata, document versions, artifact references, and citation metadata. |
@@ -90,9 +99,29 @@ flowchart LR
 | Audit Service / Observability platform | Audit Service persists tenant-scoped audit records; the observability platform collects metrics, structured logs, traces, and service health. |
 |===
 
-- Use synchronous HTTP/gRPC for request/response operations such as authorization and catalog lookups. Use RabbitMQ for asynchronous ingestion events.
-- Events carry tenant/workspace IDs, entity IDs, version, trace ID, and idempotency key; keep document text and secrets out of queue payloads.
-- Use durable queues, bounded retries, and dead-letter queues.
+== Communication and Contract Policy
+
+- Browser-to-gateway APIs use HTTPS with HTTP/JSON. The Kubernetes ingress or approved external
+  load balancer terminates external TLS and routes requests to the API Gateway; TLS termination
+  does not replace gateway authentication, authorization, routing, or rate limiting.
+- HTTP/JSON is the initial default for synchronous service-to-service request/response operations,
+  including authorization, catalog, and upload-session calls.
+- Select gRPC only for an individual internal interface when a documented requirement—such as
+  streaming, measured high call volume/latency needs, or generated cross-language contracts—justifies
+  its HTTP/2, tooling, and operational costs. Record why HTTP/JSON is insufficient and test HTTP/2
+  routing, deadlines, cancellation, identity propagation, and observability. Do not select gRPC
+  solely because services are independently deployed.
+- Browsers do not use standard gRPC directly. Consider gRPC-Web and a translating proxy only for a
+  documented browser-specific need.
+- Use RabbitMQ for asynchronous ingestion work and events. Keep durable job state in PostgreSQL;
+  use transactional outbox/inbox or equivalent patterns, publisher confirms, idempotent consumers,
+  bounded retries, and monitored dead-letter queues.
+- Use versioned, validated contracts. Events contain tenant/workspace IDs, entity IDs, version,
+  trace ID, idempotency key, and object references; do not put document contents, credentials, or
+  secrets in queue payloads.
+- The initial browser APIs and event payloads are specified in
+  link:contracts.adoc[API and Event Contracts]. Executable event types and validation tests live in
+  `internal/contracts`.
 
 == Data Ownership and Storage
 
@@ -115,20 +144,35 @@ flowchart LR
 - **pgvector and PostgreSQL full-text search:** initial vector and keyword retrieval stores. Evaluate a separate vector or keyword engine only after measuring query latency, corpus size, and indexing throughput.
 - **Object storage:** original uploads and large extracted artifacts. PostgreSQL stores object keys, hashes, MIME types, and lineage, not file bytes. Use encryption, scoped service credentials, and short-lived presigned URLs.
 - **Redis:** Rate-limiter counters and short-lived tenant/configuration or authorization caches. Prefix keys with tenant/workspace scope, use TTLs, and invalidate or version authorization cache entries when policies change. Redis is not a source of truth or a home for document content.
-- **RabbitMQ:** durable asynchronous job/event delivery, retries, and dead-letter handling. Keep durable job state in PostgreSQL so work can be reconciled after broker or worker failures.
+- **RabbitMQ:** durable asynchronous job/event delivery, retries, and dead-letter handling. Keep durable job state in PostgreSQL so work can be reconciled after broker or worker failures. The broker is not the source of truth.
 - **Secrets manager:** stores connector/provider secrets. PostgreSQL stores only a `credential_references` pointer and rotation metadata.
 
 == Tenant isolation and reliability
 
 - Every tenant-owned row carries `tenant_id`; workspace-owned rows also carry `workspace_id`.
-- Apply tenant and workspace predicates in application queries. 
+- Apply tenant and workspace predicates in application queries. PostgreSQL row-level security is
+  enabled and forced across the tenant-owned schemas; set `app.tenant_id` transaction-locally
+  (`SET LOCAL app.tenant_id = ...`) before accessing tenant data. Missing scope returns no rows and
+  rejects writes. The `knowverse_app` role receives only tenant-data DML privileges and must remain
+  `NOSUPERUSER NOBYPASSRLS`; use the separate `knowverse` bootstrap role only for migrations.
 - Never trust a tenant ID supplied only in a request body. Derive the effective tenant and principal
   from the authenticated identity and validate workspace membership.
+- OIDC adapters must verify signature, trusted issuer, audience, expiry, and nonce before mapping
+  `sub` and the trusted tenant/workspace/principal claims into request context. Identity headers are
+  accepted only from a trusted gateway that strips client-supplied copies; service and worker
+  boundaries must carry the validated principal and tenant context.
+- Authorization decisions are audited before protected document access proceeds. An audit-write
+  failure is an authorization failure, not a successful fallback.
 - Use an outbox/inbox or equivalent idempotent publication/consumption pattern so a database
   commit and event delivery cannot silently diverge. Make retries safe with tenant-scoped
   idempotency keys.
 - Redis, queues, vector indexes, and search indexes are not authoritative. Rebuild or reconcile them
   from PostgreSQL metadata and object storage.
+
+The tenant-isolation migration is forward-safe and transactional. To roll it back, first confirm
+there are no tenant-wide grants with a null `workspace_id`; otherwise restore those grants to a
+specific workspace before applying the down migration. Prefer a forward repair over rollback after
+tenant data has been written.
 
 == Flows
 
@@ -139,15 +183,17 @@ sequenceDiagram
     autonumber
     actor Admin as Customer Admin
     participant UI as Web UI
+    participant Edge as Ingress / TLS terminator
     participant GW as API Gateway
     participant IdP as OIDC Identity Provider
     participant Access as Tenant and Access<br>Service
+    participant Audit as Audit Service
     participant PG@{ "type": "database" } as PostgreSQL
     participant Redis@{ "type": "queue" } as Redis
-    participant Audit as Audit Service
 
     Admin->>UI: Create organization<br>and first workspace
-    UI->>GW: HTTP POST /tenants<br>body: Tenant detials
+    UI->>Edge: HTTPS JSON POST /v1/tenants
+    Edge->>GW: HTTP JSON request
     GW->>IdP: Validate admin identity
     IdP-->>GW: Authenticated subject and claims
     GW->>Access: Create tenant/workspace<br>and bootstrap administrator
@@ -156,7 +202,8 @@ sequenceDiagram
     PG-->>Access: Commit
     Access->>Redis: Invalidate or seed tenant/workspace cache
     Access-->>GW: Tenant and workspace IDs
-    GW-->>UI: Onboarding complete
+    GW-->>Edge: Onboarding complete
+    Edge-->>UI: HTTPS JSON response
     UI-->>Admin: Show the new workspace
     Access-->>Audit: Publish onboarding audit event
 ```
@@ -180,12 +227,14 @@ sequenceDiagram
     autonumber
     actor User as Customer user
     participant UI as Web UI
+    participant Edge as Ingress / TLS terminator
     participant GW as API Gateway
     participant Access as Tenant and Access<br>Service
     participant Upload as Upload Service
     participant Catalog as Document Catalog<br>Service
     participant MQ@{ "type": "queue" } as RabbitMQ
     participant Orch as Ingestion Orchestrator
+    participant Outbox as Outbox Publisher
     participant Worker as Document Processing<br>Worker
     participant Index as Indexing and Embedding<br>Service
     participant Model as Model Gateway
@@ -194,8 +243,9 @@ sequenceDiagram
       participant S3@{ "type": "database" } as Object storage
     end
 
-    User->>UI: Upload file on workspace
-    UI->>GW: Request upload session
+    User->>UI: Upload file<br>on workspace
+    UI->>Edge: HTTPS JSON request<br>upload session
+    Edge->>GW: HTTP JSON request
     GW->>Access: Authenticate &<br> authorize document write
     Access-->>GW: Write allowed
     GW->>Upload: Create upload<br>session for selected source
@@ -203,16 +253,22 @@ sequenceDiagram
     Catalog-->>Upload: Source is valid
     Upload->>PG: Insert upload_sessions (pending)
     Upload-->>GW: Upload session + short-lived presigned URL
-    GW-->>UI: Presigned URL and session ID
+    GW-->>Edge: Presigned URL and session ID
+    Edge-->>UI: HTTPS JSON response
     UI->>S3: PUT original file directly
     S3-->>UI: Upload accepted
-    UI->>GW: Complete upload(session ID)
+    UI->>Edge: HTTPS JSON complete upload(session ID)
+    Edge->>GW: HTTP JSON request
     GW->>Upload: Verify object and complete session
     Upload->>S3: Check object metadata / checksum
     S3-->>Upload: Object exists
     Upload->>PG: Mark upload_sessions complete<br> insert outbox event
     PG-->>Upload: Commit
-    Upload->>MQ: Publish UploadCompleted<br>(outbox dispatcher)
+    Upload-->>GW: 202 Accepted + ingestion ID
+    GW-->>Edge: Accepted + ingestion ID
+    Edge-->>UI: HTTPS JSON response
+    Outbox->>PG: Read pending outbox record
+    Outbox->>MQ: Publish upload.completed<br>(schema v1; publisher confirm)
     MQ-->>Orch: Deliver event
     Orch->>PG: Insert ingestion_jobs (idempotent)
     Orch->>Catalog: Upsert document and immutable version
@@ -223,8 +279,11 @@ sequenceDiagram
     S3-->>Worker: Original bytes
     Worker->>Worker: Extract text, tables, OCR, and canonical representation
     Worker->>S3: Write extracted artifact
-    Worker->>MQ: Publish DocumentProcessed (IDs and object keys)
-    MQ-->>Index: Deliver processed version
+    Worker->>MQ: Publish document.processed<br>(schema v1; IDs and object keys)
+    MQ-->>Orch: Deliver processing result
+    Orch->>PG: Update job processing state
+    Orch->>MQ: Publish document.indexing.requested<br>(schema v1)
+    MQ-->>Index: Deliver indexing job
     Index->>S3: Read canonical extracted artifact
     S3-->>Index: Extracted content
     Index->>Model: Generate embeddings
@@ -232,9 +291,9 @@ sequenceDiagram
     Index->>PG: Write chunks, embeddings, and index_records
     Index->>Catalog: Register artifact reference
     Catalog->>PG: Write artifacts
-    Index->>Orch: Mark job succeeded
-    Orch->>PG: Update ingestion_jobs and ingestion_lineage
-    GW-->>UI: Return accepted<br> expose processing status
+    Index->>MQ: Publish document.indexed<br>(schema v1)
+    MQ-->>Orch: Deliver indexing result
+    Orch->>PG: Mark job succeeded; update ingestion_lineage
 ```
 
 **Services and tables in this flow**
@@ -258,6 +317,7 @@ sequenceDiagram
     autonumber
     actor User as Customer user
     participant UI as Web UI
+    participant Edge as Ingress / TLS terminator
     participant GW as API Gateway
     participant Redis@{ "type": "database" } as Redis<br>Cache
     participant Query as Query and Retrieval<br>Service
@@ -269,7 +329,8 @@ sequenceDiagram
     participant Audit as Audit Service
 
     User->>UI: Ask question<br>in workspace
-    UI->>GW: POST HTTP/2.0 /query<br>Body: question
+    UI->>Edge: HTTPS JSON POST /v1/query<br>Body: question
+    Edge->>GW: HTTP JSON request
     GW->>Redis: Check tenant<br>rate limit
     Redis-->>GW: Within limit
     GW->>Query: Forward authenticated, scoped request
@@ -300,7 +361,8 @@ sequenceDiagram
     Query->>PG: Update query_sessions and insert query_citations
     Query-->>Audit: Publish query/access audit event
     Query-->>GW: Answer with authorized citations
-    GW-->>UI: Return answer
+    GW-->>Edge: Return answer
+    Edge-->>UI: HTTPS JSON response
     UI-->>User: Display cited answer
 ```
 
@@ -322,7 +384,8 @@ must account for tenant, workspace, principal permissions, document versions, an
 
 == Deployment and Operations
 
-- Deploy services independently with versioned HTTP/gRPC contracts and versioned event schemas.
+- Deploy services independently with versioned HTTP/JSON contracts by default and versioned event
+  schemas. Adopt gRPC per interface only with a documented need and tested HTTP/2 support.
   Keep the monorepo and shared contract tests; do not make services depend on each other's
   implementation packages.
 - Use separate database roles and schemas per service, connection pooling, TLS, backups, point-in-time
