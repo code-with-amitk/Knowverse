@@ -1,0 +1,165 @@
+:toc:
+:toclevels: 3
+
+= Knowverse API and Event Contracts
+
+This document defines the initial upload-to-index wire contracts. The browser API is specified in
+`docs/openapi.v1.json`; the current Web UI is routed through the gateway, while the `/v1` upload
+service endpoints are introduced in later roadmap phases. Executable RabbitMQ event envelope and
+payload contracts live in `internal/contracts/events.go`; both are checked by
+`make test-architecture`.
+
+The local TLS edge forwards HTTPS browser traffic to the HTTP gateway over the private cluster
+network. The gateway validates bearer tokens with the configured OIDC issuer and audience, assigns
+or validates request IDs, applies per-principal rate limits, and forwards only verified tenant,
+workspace, principal, role, and trace context. Client-supplied identity headers and bearer tokens
+are removed before forwarding. A separate shared secret authenticates gateway-to-Web-UI forwarding;
+the Web UI remains loopback-only unless trusted-gateway mode is enabled.
+
+== Protocol selection
+
+|===
+| Boundary | Initial protocol | Rationale
+
+| Customer browser to API Gateway
+| HTTPS with HTTP/JSON
+| Browser-native, simple to inspect and compatible with the BFF. Standard gRPC is not browser
+native; gRPC-Web and a translating proxy are not justified for the current UI needs.
+
+| API Gateway to synchronous services
+| HTTP/JSON
+| Initial default with straightforward interoperability and observability.
+
+| Asynchronous ingestion
+| RabbitMQ with versioned JSON events
+| Decouples ingestion stages and supports durable delivery, bounded retry, and dead-letter handling.
+
+|===
+
+== Browser API: upload and status
+
+All endpoints are under `/v1`, use `application/json`, and require an authenticated principal.
+The tenant is derived from validated identity. A workspace ID in a path is a requested scope and
+must be checked against membership; a request body must not establish tenant scope.
+
+=== Create an upload session (Get Presigned URL)
+
+`POST /v1/workspaces/{workspace_id}/upload-sessions`
+
+Required headers: `Authorization: Bearer ...`, `Content-Type: application/json`, and
+`Idempotency-Key`.
+
+[source,json]
+----
+{
+  "source_id": "source-123",
+  "file_name": "policy.pdf",
+  "mime_type": "application/pdf",
+  "size_bytes": 84210,
+  "sha256": "lowercase-hex-sha256"
+}
+----
+
+Return `201 Created` with an upload-session ID, a short-lived presigned object URL, and its expiry.
+The client uploads bytes directly to object storage; the URL is scoped to the authorized object and
+operation.
+
+=== Complete an upload
+
+`POST /v1/upload-sessions/{upload_session_id}/complete`
+
+Required headers: `Authorization: Bearer ...` and `Idempotency-Key`. The Upload Service verifies
+the object and checksum, assigns a stable ingestion ID, then commits the completed session and an
+outbox record atomically. Return `202 Accepted` with that ingestion ID and initial state. The
+Orchestrator uses the same ID when it creates durable job state; the API does not claim that
+processing or indexing has completed.
+
+=== Read ingestion status
+
+`GET /v1/ingestions/{ingestion_id}`
+
+Return `200 OK` with the current durable job state, such as `accepted`, `processing`, `succeeded`,
+or `failed`, plus safe failure/review metadata when applicable. The result is scoped to the
+authenticated tenant and workspace.
+
+=== Errors
+
+Use HTTP status codes and `application/problem+json` responses with stable problem `type` values.
+Do not expose secrets, object-store credentials, stack traces, or cross-tenant resource existence.
+Validation and authorization failures must not be reported as successful operations.
+
+== RabbitMQ event envelope
+
+Every event uses this envelope. `event_type` is stable within the major schema version; incompatible
+changes require a new `schema_version` or event type. Consumers validate the envelope and the
+event-specific data before acting.
+
+[source,json]
+----
+{
+  "event_id": "evt-123",
+  "event_type": "upload.completed",
+  "schema_version": "v1",
+  "occurred_at": "2026-12-18T03:30:00Z",
+  "tenant_id": "tenant-123",
+  "workspace_id": "workspace-456",
+  "trace_id": "trace-789",
+  "idempotency_key": "upload-session-123:completed",
+  "data": {}
+}
+----
+
+All envelope identifiers and scope fields are required. `occurred_at` is an RFC 3339 timestamp.
+`data` contains identifiers, metadata, and object keys only; never document bytes, extracted text,
+credentials, access tokens, or presigned URLs. Consumers must be idempotent and must not infer
+authorization solely from a message.
+
+== Initial ingestion event sequence
+
+|===
+| Event type (`schema_version: v1`) | Publisher to consumer | Required `data` fields
+
+| `upload.completed`
+| Upload outbox publisher to Ingestion Orchestrator
+| `upload_session_id`, `ingestion_id`, `source_id`, `object_key`, `file_name`, `mime_type`, positive
+`size_bytes`, `sha256`
+
+| `document.processing.requested`
+| Ingestion Orchestrator to Document Processing Worker
+| `ingestion_id`, `source_id`, `document_id`, `document_version_id`, `object_key`, `mime_type`,
+`sha256`
+
+| `document.processed`
+| Document Processing Worker to Ingestion Orchestrator
+| `ingestion_id`, `document_id`, `document_version_id`, `artifact_id`, `object_key`, `sha256`
+
+| `document.indexing.requested`
+| Ingestion Orchestrator to Indexing Service
+| `ingestion_id`, `document_id`, `document_version_id`, `artifact_id`, `object_key`
+
+| `document.indexed`
+| Indexing Service to Ingestion Orchestrator
+| `ingestion_id`, `document_id`, `document_version_id`, `state` (`succeeded`),
+`index_record_ids`
+
+|===
+
+The Orchestrator owns durable job state in PostgreSQL and reconciles it with event delivery.
+Database changes that require publication use a transactional outbox; consumers use idempotency
+keys/inbox records. Broker delivery is at least once: duplicates are expected and must not duplicate
+business effects. Retry counts are bounded; terminal failures are recorded in job state and routed
+to a monitored dead-letter queue for review/replay.
+
+== Contract change and test policy
+
+- Keep endpoint paths versioned (`/v1`) and event envelope/data types versioned.
+- Additive optional fields may be introduced compatibly; removing/renaming fields or changing their
+  meaning requires a new major contract version and a migration/deprecation plan.
+- Producers serialize the declared contract. Consumers validate required fields, scope, version,
+  and event type before processing; unknown event versions/types fail explicitly.
+- `make test-architecture` runs the dependency-free Go contract tests. These cover serialization,
+  required envelope and payload fields, supported event types/versions, and rejection of malformed
+  events. Later service phases add HTTP handler, producer/consumer, broker-backed integration, and
+  cross-service compatibility tests.
+- Any gRPC interface selected later adds generated-client/server compatibility tests and Kubernetes
+  HTTP/2 routing tests; it does not replace the browser HTTP/JSON contract.

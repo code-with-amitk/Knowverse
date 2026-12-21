@@ -10,7 +10,7 @@ flowchart LR
     Customer["Customer Browser / Web UI"]
 
     IdP["1. External OIDC Identity Provider"]
-    Ingress["Kubernetes Ingress / Load Balancer<br>External TLS Termination"]
+    Edge["TLS Edge / Ingress<br>HTTPS Termination"]
     Gateway["2. API Gateway / BFF"]
 
     subgraph Services["Application Services"]
@@ -39,8 +39,8 @@ flowchart LR
 
     Customer --> IdP
     IdP --> Customer
-    Customer -->|HTTPS / HTTP JSON| Ingress
-    Ingress -->|HTTP JSON| Gateway
+    Customer -->|HTTPS / HTTP JSON| Edge
+    Edge -->|HTTP JSON| Gateway
     Gateway -->|OIDC discovery / keys| IdP
 
     Gateway -->|HTTP JSON| Access
@@ -101,9 +101,10 @@ flowchart LR
 
 == Communication and Contract Policy
 
-- Browser-to-gateway APIs use HTTPS with HTTP/JSON. The Kubernetes ingress or approved external
-  load balancer terminates external TLS and routes requests to the API Gateway; TLS termination
-  does not replace gateway authentication, authorization, routing, or rate limiting.
+- Browser-to-gateway APIs use HTTPS with HTTP/JSON. The local profile runs an in-cluster TLS edge
+  that terminates HTTPS and forwards to the API Gateway; production may use this edge or an
+  approved ingress/load balancer. TLS termination does not replace gateway authentication,
+  authorization, routing, or rate limiting.
 - HTTP/JSON is the initial default for synchronous service-to-service request/response operations,
   including authorization, catalog, and upload-session calls.
 - Select gRPC only for an individual internal interface when a documented requirement—such as

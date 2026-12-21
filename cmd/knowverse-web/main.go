@@ -17,6 +17,10 @@ import (
 )
 
 func main() {
+	/* Below comes from config/logging.json
+	- logging levels: Debug, Info, Warn, Error
+	- logging backends: file, stdout, both
+	*/
 	loggingConfigPath := envOr("KNOWVERSE_LOG_CONFIG", "configs/logging.json")
 	loggingConfig, err := observability.LoadLoggingConfig(loggingConfigPath)
 	if err != nil {
@@ -41,6 +45,7 @@ func main() {
 		"log_query_text", loggingConfig.LogQueryText,
 	)
 
+	// Fill the config struct
 	config := models.DefaultConfig()
 	config.Provider = envOr("KNOWVERSE_MODEL_PROVIDER", config.Provider)
 	config.Model = envOr("KNOWVERSE_MODEL_NAME", config.Model)
@@ -62,7 +67,7 @@ func main() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		installed, missing, inventoryErr := ollamaModelInventory(
 			ctx, &http.Client{Timeout: 2 * time.Second}, config.BaseURL,
-			[]string{config.Model, config.EmbeddingModel},
+			[]string{config.Model, config.EmbeddingModel}, logger,
 		)
 		cancel()
 		if inventoryErr != nil {
@@ -88,16 +93,27 @@ func main() {
 		log.Fatalf("initialize console: %v", err)
 	}
 	address := envOr("KNOWVERSE_WEB_ADDR", "127.0.0.1:8093")
-	if err := validateLoopbackAddress(address); err != nil {
-		log.Fatalf("unsafe console address: %v", err)
+	var handler http.Handler
+	if strings.EqualFold(os.Getenv("KNOWVERSE_TRUSTED_GATEWAY"), "true") {
+		handler, err = app.TrustedGatewayMiddleware(
+			app.RequestLoggingMiddleware(app.Handler()), os.Getenv("KNOWVERSE_GATEWAY_TOKEN"),
+		)
+		if err != nil {
+			log.Fatalf("configure trusted gateway mode: %v", err)
+		}
+	} else {
+		if err := validateLoopbackAddress(address); err != nil {
+			log.Fatalf("unsafe console address: %v", err)
+		}
+		handler = app.LocalDevelopmentMiddleware(app.RequestLoggingMiddleware(app.Handler()))
 	}
 	server := &http.Server{
-		Addr: address, Handler: app.LocalDevelopmentMiddleware(app.RequestLoggingMiddleware(app.Handler())),
+		Addr: address, Handler: handler,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 90 * time.Second, IdleTimeout: 60 * time.Second,
 		MaxHeaderBytes: 1 << 20,
 	}
-	logger.Info("Knowverse local console starting", "address", address)
+	logger.Info("Knowverse web console starting", "address", address)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("serve local console: %v", err)
 	}

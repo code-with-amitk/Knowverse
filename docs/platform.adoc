@@ -1,0 +1,31 @@
+:toc:
+:toclevels: 3
+
+= Local Kubernetes Platform
+
+The local Kubernetes profile uses Kustomize for PostgreSQL, Redis, RabbitMQ, SeaweedFS, the Web UI,
+an API gateway, and a TLS edge. It does not expose a LoadBalancer or Ingress. The edge Service is
+ClusterIP-only; use `scripts/platform-up.sh`, then run:
+
+[source,shell]
+----
+kubectl port-forward --namespace knowverse service/knowverse-edge 8443:443
+----
+
+Open `https://localhost:8443`. The local profile creates a self-signed certificate for localhost,
+so a browser trust warning is expected. The local gateway uses an explicit development identity;
+this is for local evaluation only. Its cluster-listener opt-in is limited to the local Kubernetes
+manifest; the gateway Service is internal and its NetworkPolicy permits ingress only from the TLS
+edge. Production must disable development identity mode, configure OIDC issuer/audience values,
+use managed TLS certificates and secrets, and provide an ingress or load balancer. Phase 16 covers
+certificate rotation and any required TLS from the terminator to services.
+
+== Deploying to AWS
+
+AWS requires a separate EKS deployment setup; do not run the local bring-up script against an AWS
+context. Create the EKS cluster with an AWS tool such as `eksctl`, then configure `kubectl` with
+`aws eks update-kubeconfig`. Unlike Docker Desktop, EKS cannot use local Docker tags: build and push
+the images to Amazon ECR and update the manifests to reference the ECR image URIs. Configure an
+EBS-backed StorageClass, AWS-managed secret handling, and a CNI that enforces the included
+NetworkPolicies before deploying. The service manifests can be reused as a starting point, but
+production needs an AWS-specific overlay and credentials rather than the generated local secret.

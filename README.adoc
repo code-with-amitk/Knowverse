@@ -5,18 +5,31 @@
 
 - A multi-tenant Enterprise RAG (Retrieval-Augmented Generation) platform that can be adopted by organizations across different industries(Eg: Education(Schools), Software, Real Estate(Housing Socities, Builders) etc) without requiring them to build and maintain their own dedicated AI/RAG engineering teams.
 - Any organization can connect their existing data sources, upload documents, configure its knowledge workspace, and immediately start asking questions about its organizational information.
-- Start the frontend Webui
 
-```
-make test-foundation
-make build-go
+== Start Knowverse
+=== Windows (PowerShell)
 
-> go run .\cmd\knowverse-web
-2026/12/06 19:04:47 Knowverse local console at http://127.0.0.1:8093
-```
+[source,powershell]
+----
+docker desktop start
+bash ./scripts/platform-up.sh
+kubectl port-forward --namespace knowverse service/knowverse-edge 8443:443
+
+kubectl scale deployment,statefulset --all --replicas=0 --namespace knowverse
+kubectl delete namespace knowverse
+----
+
+Open `https://localhost:8443` in a browser. The local TLS certificate is self-signed, so a
+certificate warning is expected. This profile uses a local development identity and must not be
+used as a production authentication configuration.
 
 image::/images/webui.png[Diagram]
 
 == Documentation
 - link:./docs/architecture.adoc[Architecture]
+- link:./docs/contracts.adoc[API and Event Contracts]
+- link:./docs/platform.adoc[Local Kubernetes Platform]
 - link:/docs/Usecases.adoc[Usecases]
+
+On Windows, the local platform commands can be run from PowerShell; GNU Make is not required.
+See the platform guide for Docker Desktop Kubernetes setup and PowerShell commands.
