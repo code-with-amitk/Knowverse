@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: knowverse-platform
+  labels:
+    app.kubernetes.io/part-of: knowverse-platform
+automountServiceAccountToken: false

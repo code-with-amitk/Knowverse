@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: knowverse
+  labels:
+    app.kubernetes.io/part-of: knowverse-platform
+    pod-security.kubernetes.io/enforce: baseline

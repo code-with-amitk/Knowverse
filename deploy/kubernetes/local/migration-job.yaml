@@ -1,0 +1,124 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: knowverse-platform-migrations
+  namespace: knowverse
+  labels:
+    app.kubernetes.io/name: platform-migrations
+    app.kubernetes.io/part-of: knowverse-platform
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: platform-migrations
+        app.kubernetes.io/part-of: knowverse-platform
+    spec:
+      serviceAccountName: knowverse-platform
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: wait-for-postgres
+          image: knowverse/postgres:16.6-bookworm
+          command:
+            - /bin/sh
+            - -c
+            - until pg_isready -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB"; do sleep 2; done
+          env:
+            - name: POSTGRES_DB
+              valueFrom:
+                configMapKeyRef:
+                  name: knowverse-platform-config
+                  key: POSTGRES_DB
+            - name: POSTGRES_USER
+              valueFrom:
+                configMapKeyRef:
+                  name: knowverse-platform-config
+                  key: POSTGRES_USER
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: knowverse-platform-secrets
+                  key: postgres-password
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: platform-migrations
+          image: knowverse/postgres:16.6-bookworm
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "/runner/run-migrations.sh"]
+          env:
+            - name: PGHOST
+              value: postgres
+            - name: PGDATABASE
+              valueFrom:
+                configMapKeyRef:
+                  name: knowverse-platform-config
+                  key: POSTGRES_DB
+            - name: PGUSER
+              valueFrom:
+                configMapKeyRef:
+                  name: knowverse-platform-config
+                  key: POSTGRES_USER
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: knowverse-platform-secrets
+                  key: postgres-password
+            - name: KNOWVERSE_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: knowverse-platform-secrets
+                  key: knowverse-app-password
+            - name: HOME
+              value: /tmp
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: migrations
+              mountPath: /migrations
+              readOnly: true
+            - name: runner
+              mountPath: /runner
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: migrations
+          configMap:
+            name: knowverse-migrations
+        - name: runner
+          configMap:
+            name: knowverse-migration-runner
+        - name: tmp
+          emptyDir: {}
