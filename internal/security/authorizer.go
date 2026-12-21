@@ -1,12 +1,16 @@
 package security
 
 import (
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/code-with-amitk/knowverse/internal/domain"
 )
+
+var ErrAuditFailure = errors.New("authorization audit failed")
 
 type Authorizer struct {
 	repository *domain.MemoryRepository
@@ -18,19 +22,30 @@ func NewAuthorizer(repository *domain.MemoryRepository) *Authorizer {
 
 func (a *Authorizer) Authorize(auth AuthorizationContext, documentID string, permission domain.Permission) (bool, error) {
 	if err := auth.Validate(); err != nil {
-		a.audit(auth, "authorize", documentID, domain.AuditDenied, err.Error())
-		return false, err
+		return false, a.denied(auth, documentID, err.Error(), err)
 	}
 	if a.repository == nil {
 		err := domain.ErrUnauthorized
-		a.audit(auth, "authorize", documentID, domain.AuditDenied, err.Error())
-		return false, err
+		return false, a.denied(auth, documentID, err.Error(), err)
+	}
+	tenant, err := a.repository.GetTenant(auth.Scope, auth.Scope.TenantID)
+	if err != nil || tenant.Status != domain.TenantActive {
+		return false, a.denied(auth, documentID, "tenant is not active", domain.ErrUnauthorized)
+	}
+	workspace, err := a.repository.GetWorkspace(auth.Scope, auth.Scope.WorkspaceID)
+	if err != nil || workspace.Status != domain.WorkspaceActive {
+		return false, a.denied(auth, documentID, "workspace is not active", domain.ErrUnauthorized)
+	}
+	if documentID != "" {
+		document, err := a.repository.GetDocument(auth.Scope, documentID)
+		if err != nil || document.Status != domain.DocumentActive {
+			return false, a.denied(auth, documentID, "document is outside the authorized scope", domain.ErrUnauthorized)
+		}
 	}
 
 	membership, err := a.repository.GetMembership(auth.Scope, auth.PrincipalID)
 	if err != nil {
-		a.audit(auth, "authorize", documentID, domain.AuditDenied, err.Error())
-		return false, domain.ErrUnauthorized
+		return false, a.denied(auth, documentID, err.Error(), domain.ErrUnauthorized)
 	}
 
 	rbacAllowed := false
@@ -57,26 +72,36 @@ func (a *Authorizer) Authorize(auth AuthorizationContext, documentID string, per
 	}
 
 	if !rbacAllowed {
-		a.audit(auth, "authorize", documentID, domain.AuditDenied, "RBAC denied")
-		return false, domain.ErrUnauthorized
+		return false, a.denied(auth, documentID, "RBAC denied", domain.ErrUnauthorized)
 	}
 
-	denyMatched, allowMatched, err := a.evaluateACL(auth, documentID, permission)
-	if err != nil {
-		a.audit(auth, "authorize", documentID, domain.AuditDenied, err.Error())
-		return false, err
-	}
-	if denyMatched {
-		a.audit(auth, "authorize", documentID, domain.AuditDenied, "document ACL deny")
-		return false, domain.ErrUnauthorized
-	}
-	if allowMatched {
-		a.audit(auth, "authorize", documentID, domain.AuditAllowed, "document ACL allow")
-		return true, nil
+	if documentID != "" {
+		denyMatched, allowMatched, err := a.evaluateACL(auth, documentID, permission)
+		if err != nil {
+			return false, a.denied(auth, documentID, err.Error(), err)
+		}
+		if denyMatched {
+			return false, a.denied(auth, documentID, "document ACL deny", domain.ErrUnauthorized)
+		}
+		if allowMatched {
+			if err := a.audit(auth, "authorize", documentID, domain.AuditAllowed, "document ACL allow"); err != nil {
+				return false, fmt.Errorf("%w: %w", ErrAuditFailure, err)
+			}
+			return true, nil
+		}
 	}
 
-	a.audit(auth, "authorize", documentID, domain.AuditAllowed, "RBAC allow")
+	if err := a.audit(auth, "authorize", documentID, domain.AuditAllowed, "RBAC allow"); err != nil {
+		return false, fmt.Errorf("%w: %w", ErrAuditFailure, err)
+	}
 	return true, nil
+}
+
+func (a *Authorizer) denied(auth AuthorizationContext, targetID, reason string, denial error) error {
+	if err := a.audit(auth, "authorize", targetID, domain.AuditDenied, reason); err != nil {
+		return errors.Join(denial, fmt.Errorf("%w: %w", ErrAuditFailure, err))
+	}
+	return denial
 }
 
 func (a *Authorizer) evaluateACL(auth AuthorizationContext, documentID string, permission domain.Permission) (deny, allow bool, err error) {
@@ -89,7 +114,6 @@ func (a *Authorizer) evaluateACL(auth AuthorizationContext, documentID string, p
 		{domain.PrincipalGroup, append([]string{}, auth.GroupIDs...)},
 	}
 
-	hasRule := false
 	for _, principal := range principals {
 		for _, id := range uniqueStrings(principal.ids) {
 			acls, aclErr := a.repository.MatchingACLs(auth.Scope, documentID, id, principal.typ)
@@ -100,7 +124,6 @@ func (a *Authorizer) evaluateACL(auth AuthorizationContext, documentID string, p
 				if acl.Permission != permission {
 					continue
 				}
-				hasRule = true
 				if acl.Effect == domain.ACLEffectDeny {
 					deny = true
 				}
@@ -116,7 +139,6 @@ func (a *Authorizer) evaluateACL(auth AuthorizationContext, documentID string, p
 	if allow {
 		return false, true, nil
 	}
-	_ = hasRule
 	return false, false, nil
 }
 
@@ -157,12 +179,18 @@ func contains(values []string, target string) bool {
 	return false
 }
 
-func (a *Authorizer) audit(auth AuthorizationContext, action, targetID string, outcome domain.AuditOutcome, reason string) {
+func (a *Authorizer) audit(auth AuthorizationContext, action, targetID string, outcome domain.AuditOutcome, reason string) error {
 	if a.repository == nil {
-		return
+		return domain.ErrUnauthorized
 	}
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return fmt.Errorf("generate authorization audit ID: %w", err)
+	}
+	id[6] = (id[6] & 0x0f) | 0x40
+	id[8] = (id[8] & 0x3f) | 0x80
 	event := domain.AuditEvent{
-		ID:          fmt.Sprintf("audit-%d", time.Now().UnixNano()),
+		ID:          fmt.Sprintf("%x-%x-%x-%x-%x", id[0:4], id[4:6], id[6:8], id[8:10], id[10:16]),
 		TenantID:    auth.Scope.TenantID,
 		WorkspaceID: auth.Scope.WorkspaceID,
 		ActorID:     auth.PrincipalID,
@@ -174,5 +202,5 @@ func (a *Authorizer) audit(auth AuthorizationContext, action, targetID string, o
 		TraceID:     auth.TraceID,
 		AuditFields: domain.NewAuditFields(time.Now().UTC()),
 	}
-	_ = a.repository.RecordAudit(auth.Scope, event)
+	return a.repository.RecordAudit(auth.Scope, event)
 }

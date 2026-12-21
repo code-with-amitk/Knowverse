@@ -65,6 +65,9 @@ func (r *MemoryRepository) CreateTenant(t Tenant) error {
 	if strings.TrimSpace(t.ID) == "" || strings.TrimSpace(t.Name) == "" {
 		return ErrMissingScope
 	}
+	if t.Status != TenantActive && t.Status != TenantSuspended {
+		return ErrInvalidTransition
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, ok := r.tenants[t.ID]; ok {
@@ -89,6 +92,33 @@ func (r *MemoryRepository) GetTenant(scope Scope, id string) (*Tenant, error) {
 	return t, nil
 }
 
+func (r *MemoryRepository) TransitionTenant(scope Scope, id string, next TenantStatus) error {
+	tid, err := tenantKey(scope)
+	if err != nil {
+		return err
+	}
+	if tid != id {
+		return ErrTenantMismatch
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tenant, ok := r.tenants[tid]
+	if !ok {
+		return ErrNotFound
+	}
+	if err := tenant.Status.TransitionTo(next); err != nil {
+		return err
+	}
+	tenant.Status = next
+	now := scopeTenantTime()
+	if next == TenantDeleted {
+		tenant.SoftDelete(now)
+	} else {
+		tenant.Touch(now)
+	}
+	return nil
+}
+
 func (r *MemoryRepository) CreateWorkspace(scope Scope, w Workspace) error {
 	tid, err := tenantKey(scope)
 	if err != nil {
@@ -102,8 +132,12 @@ func (r *MemoryRepository) CreateWorkspace(scope Scope, w Workspace) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.tenants[tid]; !ok {
+	tenant, ok := r.tenants[tid]
+	if !ok || tenant.IsDeleted() || tenant.Status != TenantActive {
 		return ErrNotFound
+	}
+	if w.Status != WorkspaceActive {
+		return ErrInvalidTransition
 	}
 	k := tid + "/" + w.ID
 	if _, ok := r.workspaces[k]; ok {
@@ -121,8 +155,18 @@ func (r *MemoryRepository) CreateUser(scope Scope, u User) error {
 	if u.TenantID != tid {
 		return ErrTenantMismatch
 	}
+	if strings.TrimSpace(u.ID) == "" || strings.TrimSpace(u.ExternalSubject) == "" {
+		return ErrMissingPrincipal
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	tenant, ok := r.tenants[tid]
+	if !ok || tenant.IsDeleted() || tenant.Status != TenantActive {
+		return ErrNotFound
+	}
+	if _, ok := r.users[tid+"/"+u.ID]; ok {
+		return ErrDuplicate
+	}
 	for _, existing := range r.users {
 		if existing.TenantID == tid && existing.ExternalSubject == u.ExternalSubject {
 			return ErrDuplicate
@@ -137,18 +181,30 @@ func (r *MemoryRepository) CreateMembership(scope Scope, m Membership) error {
 	if err != nil {
 		return err
 	}
-	if m.TenantID != tid {
+	if m.TenantID != tid || (scope.WorkspaceID != "" && scope.WorkspaceID != m.WorkspaceID) {
 		return ErrTenantMismatch
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.workspaces[tid+"/"+m.WorkspaceID]; !ok {
+	workspace, ok := r.workspaces[tid+"/"+m.WorkspaceID]
+	if !ok || workspace.IsDeleted() || workspace.Status != WorkspaceActive {
 		return ErrNotFound
 	}
-	if _, ok := r.users[tid+"/"+m.UserID]; !ok {
+	user, ok := r.users[tid+"/"+m.UserID]
+	if !ok || user.IsDeleted() {
 		return ErrNotFound
 	}
-	r.memberships[tid+"/"+m.WorkspaceID+"/"+m.UserID] = &m
+	k := tid + "/" + m.WorkspaceID + "/" + m.UserID
+	if _, ok := r.memberships[k]; ok {
+		return ErrDuplicate
+	}
+	for _, roleID := range m.RoleIDs {
+		if _, ok := r.roles[tid+"/"+roleID]; !ok {
+			return ErrNotFound
+		}
+	}
+	m.RoleIDs = append([]string(nil), m.RoleIDs...)
+	r.memberships[k] = &m
 	return nil
 }
 
@@ -160,13 +216,24 @@ func (r *MemoryRepository) CreateRole(scope Scope, role Role) error {
 	if role.TenantID != tid {
 		return ErrTenantMismatch
 	}
+	if strings.TrimSpace(role.ID) == "" || strings.TrimSpace(role.Name) == "" {
+		return ErrMissingScope
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	tenant, ok := r.tenants[tid]
+	if !ok || tenant.IsDeleted() || tenant.Status != TenantActive {
+		return ErrNotFound
+	}
+	if _, ok := r.roles[tid+"/"+role.ID]; ok {
+		return ErrDuplicate
+	}
 	for _, existing := range r.roles {
 		if existing.TenantID == tid && existing.Name == role.Name {
 			return ErrDuplicate
 		}
 	}
+	role.Permissions = append([]string(nil), role.Permissions...)
 	r.roles[tid+"/"+role.ID] = &role
 	return nil
 }
@@ -179,17 +246,40 @@ func (r *MemoryRepository) CreateGrant(scope Scope, grant Grant) error {
 	if grant.TenantID != tid {
 		return ErrTenantMismatch
 	}
+	if strings.TrimSpace(grant.ID) == "" || strings.TrimSpace(grant.PrincipalID) == "" ||
+		strings.TrimSpace(grant.RoleID) == "" {
+		return ErrMissingPrincipal
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	tenant, ok := r.tenants[tid]
+	if !ok || tenant.IsDeleted() || tenant.Status != TenantActive {
+		return ErrNotFound
+	}
 	if grant.WorkspaceID != "" {
-		if _, ok := r.workspaces[tid+"/"+grant.WorkspaceID]; !ok {
+		workspace, ok := r.workspaces[tid+"/"+grant.WorkspaceID]
+		if !ok || workspace.IsDeleted() || workspace.Status != WorkspaceActive {
 			return ErrNotFound
 		}
 	}
-	if _, ok := r.roles[tid+"/"+grant.RoleID]; !ok {
+	role, ok := r.roles[tid+"/"+grant.RoleID]
+	if !ok || role.IsDeleted() {
 		return ErrNotFound
 	}
-	r.grants[tid+"/"+grant.WorkspaceID+"/"+grant.ID] = &grant
+	if _, ok := r.users[tid+"/"+grant.PrincipalID]; !ok {
+		return ErrNotFound
+	}
+	if grant.WorkspaceID != "" {
+		k := tid + "/" + grant.WorkspaceID + "/" + grant.PrincipalID
+		if _, ok := r.memberships[k]; !ok {
+			return ErrNotFound
+		}
+	}
+	k := tid + "/" + grant.WorkspaceID + "/" + grant.ID
+	if _, ok := r.grants[k]; ok {
+		return ErrDuplicate
+	}
+	r.grants[k] = &grant
 	return nil
 }
 
@@ -208,6 +298,9 @@ func (r *MemoryRepository) GetWorkspace(scope Scope, id string) (*Workspace, err
 }
 
 func (r *MemoryRepository) TransitionWorkspace(scope Scope, id string, next WorkspaceStatus) error {
+	if scope.WorkspaceID != "" && scope.WorkspaceID != id {
+		return ErrWorkspaceMismatch
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	tid, err := tenantKey(scope)
@@ -215,7 +308,7 @@ func (r *MemoryRepository) TransitionWorkspace(scope Scope, id string, next Work
 		return err
 	}
 	w, ok := r.workspaces[tid+"/"+id]
-	if !ok {
+	if !ok || w.IsDeleted() {
 		return ErrNotFound
 	}
 	if w.TenantID != tid {
@@ -225,8 +318,11 @@ func (r *MemoryRepository) TransitionWorkspace(scope Scope, id string, next Work
 		return err
 	}
 	w.Status = next
+	now := scopeTenantTime()
 	if next == WorkspaceDeleted {
-		w.SoftDelete(scopeTenantTime())
+		w.SoftDelete(now)
+	} else {
+		w.Touch(now)
 	}
 	return nil
 }
@@ -244,7 +340,11 @@ func (r *MemoryRepository) CreateDocument(scope Scope, d Document) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	w, ok := r.workspaces[d.TenantID+"/"+d.WorkspaceID]
-	if !ok {
+	if !ok || w.IsDeleted() || w.Status != WorkspaceActive {
+		return ErrNotFound
+	}
+	tenant, ok := r.tenants[d.TenantID]
+	if !ok || tenant.IsDeleted() || tenant.Status != TenantActive {
 		return ErrNotFound
 	}
 	if w.TenantID != d.TenantID {
@@ -252,6 +352,9 @@ func (r *MemoryRepository) CreateDocument(scope Scope, d Document) error {
 	}
 	if _, ok := r.documents[k]; ok {
 		return ErrDuplicate
+	}
+	if d.Status != DocumentActive {
+		return ErrInvalidTransition
 	}
 	r.documents[k] = &d
 	return nil
@@ -271,6 +374,33 @@ func (r *MemoryRepository) GetDocument(scope Scope, id string) (*Document, error
 	return d, nil
 }
 
+func (r *MemoryRepository) TransitionDocument(scope Scope, id string, next DocumentStatus) error {
+	k, err := key(scope, id)
+	if err != nil {
+		return err
+	}
+	if scope.WorkspaceID == "" {
+		return ErrMissingScope
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	document, ok := r.documents[k]
+	if !ok || document.IsDeleted() {
+		return ErrNotFound
+	}
+	if err := document.Status.TransitionTo(next); err != nil {
+		return err
+	}
+	document.Status = next
+	now := scopeTenantTime()
+	if next == DocumentDeleted {
+		document.SoftDelete(now)
+	} else {
+		document.Touch(now)
+	}
+	return nil
+}
+
 func (r *MemoryRepository) CreateDocumentVersion(scope Scope, v DocumentVersion) error {
 	k, err := key(scope, v.ID)
 	if err != nil {
@@ -282,10 +412,14 @@ func (r *MemoryRepository) CreateDocumentVersion(scope Scope, v DocumentVersion)
 	if v.Version < 1 {
 		return ErrInvalidDocumentVersion
 	}
+	if (v.State != VersionPending && v.State != VersionImmutable) ||
+		(v.State == VersionImmutable && v.SourceHash == "") {
+		return ErrInvalidDocumentVersion
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	doc, ok := r.documents[v.TenantID+"/"+v.WorkspaceID+"/"+v.DocumentID]
-	if !ok {
+	if !ok || doc.IsDeleted() || doc.Status != DocumentActive {
 		return ErrNotFound
 	}
 	if doc.TenantID != v.TenantID || doc.WorkspaceID != v.WorkspaceID {
@@ -325,6 +459,13 @@ func (r *MemoryRepository) CreateSourceReference(scope Scope, s SourceReference)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	document, ok := r.documents[s.TenantID+"/"+s.WorkspaceID+"/"+s.DocumentID]
+	if !ok || document.IsDeleted() || document.Status != DocumentActive {
+		return ErrNotFound
+	}
+	if _, ok := r.sourceRefs[k]; ok {
+		return ErrDuplicate
+	}
 	r.sourceRefs[k] = &s
 	return nil
 }
@@ -341,6 +482,12 @@ func (r *MemoryRepository) CreateArtifact(scope Scope, a Artifact) error {
 	defer r.mu.Unlock()
 	if _, ok := r.versions[a.TenantID+"/"+a.WorkspaceID+"/"+a.DocumentVersionID]; !ok {
 		return ErrNotFound
+	}
+	if _, ok := r.artifacts[k]; ok {
+		return ErrDuplicate
+	}
+	if a.Kind != ArtifactOriginal && a.Kind != ArtifactExtracted {
+		return ErrInvalidDocumentVersion
 	}
 	r.artifacts[k] = &a
 	return nil
@@ -359,6 +506,18 @@ func (r *MemoryRepository) CreateChunk(scope Scope, c Chunk) error {
 	if _, ok := r.versions[c.TenantID+"/"+c.WorkspaceID+"/"+c.DocumentVersionID]; !ok {
 		return ErrNotFound
 	}
+	if _, ok := r.chunks[k]; ok {
+		return ErrDuplicate
+	}
+	if c.Ordinal < 0 {
+		return ErrInvalidDocumentVersion
+	}
+	if c.ParentChunkID != "" {
+		parent, ok := r.chunks[c.TenantID+"/"+c.WorkspaceID+"/"+c.ParentChunkID]
+		if !ok || parent.DocumentVersionID != c.DocumentVersionID {
+			return ErrNotFound
+		}
+	}
 	r.chunks[k] = &c
 	return nil
 }
@@ -376,6 +535,9 @@ func (r *MemoryRepository) CreateIndexRecord(scope Scope, i IndexRecord) error {
 	if _, ok := r.chunks[i.TenantID+"/"+i.WorkspaceID+"/"+i.ChunkID]; !ok {
 		return ErrNotFound
 	}
+	if _, ok := r.indexes[k]; ok {
+		return ErrDuplicate
+	}
 	r.indexes[k] = &i
 	return nil
 }
@@ -390,11 +552,42 @@ func (r *MemoryRepository) CreateACL(scope Scope, acl DocumentACL) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.documents[acl.TenantID+"/"+acl.WorkspaceID+"/"+acl.DocumentID]; !ok {
+	document, ok := r.documents[acl.TenantID+"/"+acl.WorkspaceID+"/"+acl.DocumentID]
+	if !ok || document.IsDeleted() || document.Status != DocumentActive {
 		return ErrNotFound
+	}
+	if _, ok := r.acls[k]; ok {
+		return ErrDuplicate
+	}
+	if !validPrincipalType(acl.PrincipalType) || !validPermission(acl.Permission) ||
+		(acl.Effect != ACLEffectAllow && acl.Effect != ACLEffectDeny) ||
+		strings.TrimSpace(acl.PrincipalID) == "" {
+		return ErrUnauthorized
+	}
+	if acl.PrincipalType == PrincipalUser {
+		if _, ok := r.users[acl.TenantID+"/"+acl.PrincipalID]; !ok {
+			return ErrNotFound
+		}
+		if _, ok := r.memberships[acl.TenantID+"/"+acl.WorkspaceID+"/"+acl.PrincipalID]; !ok {
+			return ErrNotFound
+		}
+	}
+	if acl.PrincipalType == PrincipalRole {
+		if _, ok := r.roles[acl.TenantID+"/"+acl.PrincipalID]; !ok {
+			return ErrNotFound
+		}
 	}
 	r.acls[k] = &acl
 	return nil
+}
+
+func validPrincipalType(principalType PrincipalType) bool {
+	return principalType == PrincipalUser || principalType == PrincipalRole || principalType == PrincipalGroup
+}
+
+func validPermission(permission Permission) bool {
+	return permission == PermissionRead || permission == PermissionWrite ||
+		permission == PermissionAdmin || permission == PermissionDelete
 }
 
 func (r *MemoryRepository) GetMembership(scope Scope, userID string) (*Membership, error) {
@@ -409,7 +602,9 @@ func (r *MemoryRepository) GetMembership(scope Scope, userID string) (*Membershi
 	if !ok || m.IsDeleted() {
 		return nil, ErrNotFound
 	}
-	return m, nil
+	result := *m
+	result.RoleIDs = append([]string(nil), m.RoleIDs...)
+	return &result, nil
 }
 
 func (r *MemoryRepository) GetRole(scope Scope, roleID string) (*Role, error) {
@@ -423,7 +618,9 @@ func (r *MemoryRepository) GetRole(scope Scope, roleID string) (*Role, error) {
 	if !ok || role.IsDeleted() {
 		return nil, ErrNotFound
 	}
-	return role, nil
+	result := *role
+	result.Permissions = append([]string(nil), role.Permissions...)
+	return &result, nil
 }
 
 func (r *MemoryRepository) GetGrant(scope Scope, principalID, roleID string) (*Grant, error) {
@@ -476,6 +673,9 @@ func (r *MemoryRepository) CreateCredentialReference(scope Scope, credential Cre
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if strings.TrimSpace(credential.ID) == "" {
+		return ErrMissingScope
+	}
 	k := scope.TenantID + "/" + scope.WorkspaceID + "/" + credential.ID
 	if _, ok := r.credentials[k]; ok {
 		return ErrDuplicate
@@ -505,8 +705,26 @@ func (r *MemoryRepository) RecordAudit(scope Scope, event AuditEvent) error {
 	if event.TenantID != scope.TenantID {
 		return ErrTenantMismatch
 	}
+	if strings.TrimSpace(event.ID) == "" || strings.TrimSpace(event.Action) == "" ||
+		(event.Outcome != AuditAllowed && event.Outcome != AuditDenied && event.Outcome != AuditFailed) {
+		return ErrMissingScope
+	}
+	if event.WorkspaceID != "" {
+		workspace, err := r.GetWorkspace(scope, event.WorkspaceID)
+		if err != nil {
+			return err
+		}
+		if workspace.TenantID != event.TenantID {
+			return ErrWorkspaceMismatch
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	for _, existing := range r.audits {
+		if existing.ID == event.ID {
+			return ErrDuplicate
+		}
+	}
 	r.audits = append(r.audits, &event)
 	return nil
 }

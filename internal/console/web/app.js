@@ -13,9 +13,13 @@ async function uploadFiles(files) {
   if (!files.length) return;
   uploadStatus.textContent = `Uploading ${files.length} file${files.length === 1 ? "" : "s"}…`;
   const form = new FormData();
-  for (const file of files) form.append("files", file, file.webkitRelativePath || file.name);
+  for (const file of files)
+    form.append("files", file, file.webkitRelativePath || file.name);
   try {
-    const response = await fetch("/api/documents", { method: "POST", body: form });
+    const response = await fetch("/api/documents", {
+      method: "POST",
+      body: form,
+    });
     const payload = await response.json();
     const results = payload.results || [];
     const indexed = results.filter((item) => item.status === "indexed");
@@ -27,7 +31,11 @@ async function uploadFiles(files) {
     } else {
       uploadStatus.textContent = `${indexed.length} file${indexed.length === 1 ? "" : "s"} indexed successfully.`;
     }
-    for (const item of indexed) addActivity(`Indexed ${item.filename}`, `${item.chunks} searchable chunks`);
+    for (const item of indexed)
+      addActivity(
+        `Indexed ${item.filename}`,
+        `${item.chunks} searchable chunks`,
+      );
   } catch (error) {
     uploadStatus.textContent = `Upload failed: ${error.message}`;
   } finally {
@@ -37,14 +45,33 @@ async function uploadFiles(files) {
 }
 
 fileInput.addEventListener("change", () => uploadFiles([...fileInput.files]));
-folderInput.addEventListener("change", () => uploadFiles([...folderInput.files]));
+folderInput.addEventListener("change", () =>
+  uploadFiles([...folderInput.files]),
+);
 
+// submit button will land here
 chatForm.addEventListener("submit", async (event) => {
+  // Prevent browser to reload/navigate the page.
   event.preventDefault();
+
   const query = questionInput.value.trim();
   if (!query) return;
+  print("User's Query: " + query);
+
+  // Create HTML div element
+  /*
+<div class="chat-turn user">
+  <p>query</p>
+</div>
+*/
   addMessage("user", query);
   questionInput.value = "";
+
+  /*
+<div class="chat-turn assistant">
+  <p>Searching your workspace…</p>
+</div>
+*/
   const answerNode = addMessage("assistant", "Searching your workspace…");
   const button = chatForm.querySelector("button");
   button.disabled = true;
@@ -55,7 +82,8 @@ chatForm.addEventListener("submit", async (event) => {
       body: JSON.stringify({ query }),
     });
     const payload = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`);
+    if (!response.ok)
+      throw new Error(payload.error || `Request failed (${response.status})`);
     answerNode.replaceChildren();
     const text = document.createElement("p");
     text.textContent = payload.answer;
@@ -82,30 +110,46 @@ chatForm.addEventListener("submit", async (event) => {
     const feedbackLabel = document.createElement("span");
     feedbackLabel.textContent = "Was this helpful?";
     feedback.append(feedbackLabel);
-    for (const [label, helpful] of [["Yes", true], ["No", false]]) {
+    for (const [label, helpful] of [
+      ["Yes", true],
+      ["No", false],
+    ]) {
       const feedbackButton = document.createElement("button");
       feedbackButton.type = "button";
       feedbackButton.textContent = label;
-      feedbackButton.addEventListener("click", async () => {
-        feedbackButton.disabled = true;
-        try {
-          const response = await fetch("/api/feedback", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ helpful }),
-          });
-          if (!response.ok) throw new Error(`Feedback failed (${response.status})`);
-          feedbackLabel.textContent = "Thanks for your feedback";
-          addActivity("Submitted answer feedback", "Recorded in the local audit trail");
-        } catch {
-          feedbackLabel.textContent = "Feedback could not be saved";
-          feedbackButton.disabled = false;
-        }
-      }, { once: true });
+      feedbackButton.addEventListener(
+        "click",
+        async () => {
+          feedbackButton.disabled = true;
+          try {
+            const response = await fetch("/api/feedback", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ helpful }),
+            });
+            if (!response.ok)
+              throw new Error(`Feedback failed (${response.status})`);
+            feedbackLabel.textContent = "Thanks for your feedback";
+            addActivity(
+              "Submitted answer feedback",
+              "Recorded in the local audit trail",
+            );
+          } catch {
+            feedbackLabel.textContent = "Feedback could not be saved";
+            feedbackButton.disabled = false;
+          }
+        },
+        { once: true },
+      );
       feedback.append(feedbackButton);
     }
     answerNode.append(feedback);
-    addActivity("Asked a workspace question", payload.no_evidence ? "No matching evidence found" : "Answer returned with citations");
+    addActivity(
+      "Asked a workspace question",
+      payload.no_evidence
+        ? "No matching evidence found"
+        : "Answer returned with citations",
+    );
   } catch (error) {
     answerNode.classList.add("error");
     answerNode.textContent = error.message;
@@ -114,6 +158,13 @@ chatForm.addEventListener("submit", async (event) => {
   }
 });
 
+/*
+<div class="chat-turn user">
+  <p>
+    text
+  </p>
+</div>
+*/
 function addMessage(role, text) {
   const item = document.createElement("div");
   item.className = `chat-turn ${role}`;
@@ -147,7 +198,8 @@ document.querySelector("#clear-activity").addEventListener("click", () => {
   activityList.replaceChildren();
   const empty = document.createElement("div");
   empty.className = "empty-activity";
-  empty.innerHTML = "<span aria-hidden=\"true\">◷</span><p>Your workspace activity will appear here.</p>";
+  empty.innerHTML =
+    '<span aria-hidden="true">◷</span><p>Your workspace activity will appear here.</p>';
   activityList.append(empty);
 });
 
@@ -162,7 +214,8 @@ async function loadSources() {
       const chip = document.createElement("span");
       chip.className = "connector-chip";
       chip.textContent = `${source.name} · OAuth not configured`;
-      chip.title = "An administrator must configure the provider OAuth app before connection.";
+      chip.title =
+        "An administrator must configure the provider OAuth app before connection.";
       container.append(chip);
     }
   } catch {

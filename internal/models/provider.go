@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -25,6 +26,27 @@ type Usage struct {
 	Model        string
 }
 
+// https://code-with-amitk.github.io/Languages/Programming/Go/Types.html#interface
+/*
+How interfaces are related?
+// 1. Data Structs
+struct Usage {};
+struct Config {};
+
+// 2. Interfaces (Abstract Classes with Pure Virtual Functions)
+class EmbeddingProvider {};
+class GenerationProvider {};
+
+// Provider combines both interfaces via Multiple Inheritance
+class Provider : public EmbeddingProvider, public GenerationProvider {};
+
+// 3. Derived Concrete Classes (Implementing the interface)
+class Ollama : public IProvider {};
+class Anthropic : public IProvider {};
+
+// 4. Polymorphic Factory Function
+std::unique_ptr<IProvider> NewProvider(const Config& config) {}
+*/
 type EmbeddingProvider interface {
 	Embed(context.Context, string) ([]float64, Usage, error)
 }
@@ -147,6 +169,8 @@ func (p *OpenAICompatible) Embed(ctx context.Context, text string) ([]float64, U
 }
 
 func (p *OpenAICompatible) Generate(ctx context.Context, system, prompt string) (string, Usage, error) {
+
+	log.Printf("incoming prompt: %s", prompt)
 	started := time.Now()
 	var response struct {
 		Choices []struct {
@@ -516,6 +540,7 @@ func (o *Ollama) post(ctx context.Context, path string, body, result any) error 
 		return fmt.Errorf("create Ollama request: %w", err)
 	}
 	request.Header.Set("Content-Type", "application/json")
+
 	response, err := o.client.Do(request)
 	if err != nil {
 		return fmt.Errorf("call local Ollama provider: %w", err)

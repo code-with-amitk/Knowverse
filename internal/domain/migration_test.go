@@ -63,3 +63,39 @@ func TestAuthorizationMigrationShape(t *testing.T) {
 		t.Error("authorization down migration missing credential cleanup")
 	}
 }
+
+func TestTenantIsolationMigrationProtectsEveryOwnedSchema(t *testing.T) {
+	up, err := os.ReadFile("../../migrations/004_tenant_isolation.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	down, err := os.ReadFile("../../migrations/004_tenant_isolation.down.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql := string(up)
+	for _, table := range []string{
+		"tenants", "workspaces", "users", "workspace_memberships", "roles", "grants",
+		"sources", "documents", "document_versions", "source_references", "artifacts",
+		"chunks", "index_records", "document_acls", "audit_events",
+		"credential_references", "ingestion_jobs", "source_cursors", "upload_sessions",
+		"ingestion_lineage",
+	} {
+		if !strings.Contains(sql, "ALTER TABLE "+table+" FORCE ROW LEVEL SECURITY") {
+			t.Errorf("tenant isolation migration does not force RLS for %s", table)
+		}
+	}
+	if !strings.Contains(sql, "ALTER TABLE grants ALTER COLUMN workspace_id DROP NOT NULL") {
+		t.Error("global tenant grants cannot be represented")
+	}
+	if !strings.Contains(sql, "knowverse_app must exist and must not bypass row-level security") ||
+		!strings.Contains(sql, "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE") {
+		t.Error("RLS-protected application role or scoped table grants are missing")
+	}
+	if !strings.Contains(string(down), "ALTER TABLE grants ALTER COLUMN workspace_id SET NOT NULL") {
+		t.Error("tenant isolation rollback does not restore grant workspace constraint")
+	}
+	if !strings.Contains(sql, "COMMIT;") || !strings.Contains(string(down), "COMMIT;") {
+		t.Error("tenant isolation migrations are not transactional")
+	}
+}

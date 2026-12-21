@@ -24,6 +24,21 @@ type AuthorizationContext struct {
 	TraceID         string
 }
 
+type ServiceIdentity struct {
+	ServiceID  string
+	WorkloadID string
+	Scope      domain.Scope
+	TraceID    string
+}
+
+func (s ServiceIdentity) Validate() error {
+	if strings.TrimSpace(s.ServiceID) == "" || strings.TrimSpace(s.WorkloadID) == "" ||
+		strings.TrimSpace(s.TraceID) == "" {
+		return ErrMissingAuthorization
+	}
+	return s.Scope.Validate(true)
+}
+
 func (a AuthorizationContext) Validate() error {
 	if err := a.Scope.Validate(true); err != nil {
 		return err
@@ -64,6 +79,15 @@ func (HeaderClaimsMapper) Map(claims map[string]any) (Claims, error) {
 				item = strings.TrimSpace(item)
 				if item != "" {
 					out = append(out, item)
+				}
+			}
+			return out
+		}
+		if raw, ok := claims[key].([]any); ok {
+			out := make([]string, 0, len(raw))
+			for _, item := range raw {
+				if value, ok := item.(string); ok && strings.TrimSpace(value) != "" {
+					out = append(out, strings.TrimSpace(value))
 				}
 			}
 			return out
@@ -110,6 +134,7 @@ func (c Claims) AuthorizationContext() (AuthorizationContext, error) {
 }
 
 type contextKey struct{}
+type serviceContextKey struct{}
 
 func WithAuthorizationContext(parent context.Context, auth AuthorizationContext) (context.Context, error) {
 	if err := auth.Validate(); err != nil {
@@ -130,6 +155,27 @@ func FromContext(ctx context.Context) (AuthorizationContext, error) {
 		return AuthorizationContext{}, fmt.Errorf("%w: %v", ErrMissingAuthorization, err)
 	}
 	return auth, nil
+}
+
+func WithServiceIdentity(parent context.Context, identity ServiceIdentity) (context.Context, error) {
+	if err := identity.Validate(); err != nil {
+		return nil, err
+	}
+	return context.WithValue(parent, serviceContextKey{}, identity), nil
+}
+
+func ServiceIdentityFromContext(ctx context.Context) (ServiceIdentity, error) {
+	if ctx == nil {
+		return ServiceIdentity{}, ErrMissingAuthorization
+	}
+	identity, ok := ctx.Value(serviceContextKey{}).(ServiceIdentity)
+	if !ok {
+		return ServiceIdentity{}, ErrMissingAuthorization
+	}
+	if err := identity.Validate(); err != nil {
+		return ServiceIdentity{}, fmt.Errorf("%w: %v", ErrMissingAuthorization, err)
+	}
+	return identity, nil
 }
 
 type EventEnvelope struct {

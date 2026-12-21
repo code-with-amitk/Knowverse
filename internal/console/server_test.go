@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -65,8 +66,49 @@ func TestLocalConsoleRejectsNonLoopbackPeer(t *testing.T) {
 	}
 }
 
+func TestTrustedGatewayRequiresTokenAndUsesValidatedIdentityHeaders(t *testing.T) {
+	server, err := New(fakeProvider{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := server.TrustedGatewayMiddleware(server.Handler(), strings.Repeat("g", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "/api/sources", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("request without gateway token was accepted: %d", response.Code)
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "/api/sources", nil)
+	request.Header.Set("X-Knowverse-Gateway-Token", strings.Repeat("g", 32))
+	request.Header.Set("X-Knowverse-Tenant-ID", "tenant-1")
+	request.Header.Set("X-Knowverse-Workspace-ID", "workspace-1")
+	request.Header.Set("X-Knowverse-Principal-ID", "principal-1")
+	request.Header.Set("X-Knowverse-External-Subject", "subject-1")
+	request.Header.Set("X-Knowverse-Roles", "reader")
+	request.Header.Set("X-Knowverse-Trace-ID", "trace-1")
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "direct_upload") {
+		t.Fatalf("trusted gateway identity was not accepted: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if request.Header.Get("X-Knowverse-Gateway-Token") != "" {
+		t.Fatal("gateway token was not removed before application handling")
+	}
+}
+
 func TestUploadAndScopedChatFlow(t *testing.T) {
-	handler := localHandler(t)
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	server, err := NewWithLogger(fakeProvider{}, logger, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := server.LocalDevelopmentMiddleware(server.RequestLoggingMiddleware(server.Handler()))
 	var body strings.Builder
 	writer := multipart.NewWriter(&body)
 	part, err := writer.CreateFormFile("files", "invoice.txt")
@@ -98,6 +140,16 @@ func TestUploadAndScopedChatFlow(t *testing.T) {
 	if len(uploadResult.Results) != 1 || uploadResult.Results[0].Status != "indexed" {
 		t.Fatalf("document not indexed: %+v", uploadResult)
 	}
+	for _, expected := range []string{
+		`"msg":"uploaded document received"`,
+		`"msg":"document text extraction completed"`,
+		`"msg":"document embedding and vector indexing completed"`,
+		`"msg":"document indexed"`,
+	} {
+		if !strings.Contains(logs.String(), expected) {
+			t.Errorf("expected upload logs to contain %s; logs: %s", expected, logs.String())
+		}
+	}
 
 	chat := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"query":"invoice due days"}`))
 	chat.RemoteAddr = "127.0.0.1:12345"
@@ -116,6 +168,49 @@ func TestUploadAndScopedChatFlow(t *testing.T) {
 	}
 	if answer.Answer == "" || len(answer.Citations) == 0 {
 		t.Fatalf("answer missing citations: %+v", answer)
+	}
+}
+
+func TestPDFUploadLogsProcessingFailureBeforeEmbedding(t *testing.T) {
+	t.Setenv("KNOWVERSE_PROCESSING_COMMAND", filepath.Join(t.TempDir(), "missing-worker"))
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	server, err := NewWithLogger(fakeProvider{}, logger, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := server.LocalDevelopmentMiddleware(server.RequestLoggingMiddleware(server.Handler()))
+	var body strings.Builder
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("files", "boarding-pass.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write([]byte("%PDF-1.7 placeholder content")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/documents", strings.NewReader(body.String()))
+	request.RemoteAddr = "127.0.0.1:12345"
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected unsupported PDF response, got status=%d body=%s", response.Code, response.Body.String())
+	}
+	for _, expected := range []string{
+		`"msg":"document processing worker unavailable; using built-in extractor"`,
+		`"msg":"document text extraction failed"`,
+		"requires the document-processing worker",
+	} {
+		if !strings.Contains(logs.String(), expected) {
+			t.Errorf("expected PDF failure logs to contain %q; logs: %s", expected, logs.String())
+		}
+	}
+	if strings.Contains(logs.String(), `"msg":"document embedding and vector indexing started"`) {
+		t.Fatalf("failed PDF should not reach embedding/indexing: %s", logs.String())
 	}
 }
 
@@ -158,8 +253,15 @@ func TestChatLogsQueryAndBackendComponents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	scope := domain.Scope{TenantID: "local-tenant", WorkspaceID: "default"}
+	if err := server.repository.CreateDocument(scope, domain.Document{
+		ID: "document-1", TenantID: scope.TenantID, WorkspaceID: scope.WorkspaceID,
+		LogicalURI: "upload://document-1", Status: domain.DocumentActive,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	_, err = server.index.AddText(context.Background(), fakeProvider{},
-		domain.Scope{TenantID: "local-tenant", WorkspaceID: "default"},
+		scope,
 		"document-1", "version-1", "source-1", "test", "private invoice question", 100, 0)
 	if err != nil {
 		t.Fatal(err)

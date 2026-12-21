@@ -3,6 +3,7 @@ package console
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"embed"
 	"encoding/csv"
 	"encoding/hex"
@@ -192,15 +193,28 @@ func (s *Server) sources(w http.ResponseWriter, r *http.Request) {
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	auth, err := security.FromContext(r.Context())
 	if err != nil {
+		s.logger.WarnContext(r.Context(), "document upload rejected: authorization context missing",
+			"component", "console.document_upload")
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	requestAttributes := []any{
+		"component", "console.document_upload",
+		"trace_id", auth.TraceID,
+		"tenant_id", auth.Scope.TenantID,
+		"workspace_id", auth.Scope.WorkspaceID,
+		"principal_id", auth.PrincipalID,
+	}
 	if _, err := s.authorizer.Authorize(auth, "", domain.PermissionWrite); err != nil {
+		s.logger.WarnContext(r.Context(), "document upload rejected: write authorization denied",
+			withLogAttributes(requestAttributes, "error", err)...)
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
 	if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
+		s.logger.WarnContext(r.Context(), "document upload request could not be parsed",
+			withLogAttributes(requestAttributes, "error", err)...)
 		http.Error(w, "upload is invalid or exceeds 20 MiB", http.StatusRequestEntityTooLarge)
 		return
 	}
@@ -209,14 +223,24 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	files := r.MultipartForm.File["files"]
 	if len(files) == 0 {
+		s.logger.WarnContext(r.Context(), "document upload request contains no files", requestAttributes...)
 		http.Error(w, "at least one file is required", http.StatusBadRequest)
 		return
 	}
+	s.logger.InfoContext(r.Context(), "document upload request accepted",
+		withLogAttributes(requestAttributes, "file_count", len(files))...)
 	results := make([]map[string]any, 0, len(files))
 	status := http.StatusOK
 	for _, fileHeader := range files {
+		fileAttributes := withLogAttributes(requestAttributes,
+			"filename", filepath.Base(fileHeader.Filename),
+			"size_bytes", fileHeader.Size,
+			"content_type", fileHeader.Header.Get("Content-Type"))
+		s.logger.InfoContext(r.Context(), "uploaded document received", fileAttributes...)
 		file, openErr := fileHeader.Open()
 		if openErr != nil {
+			s.logger.ErrorContext(r.Context(), "uploaded document could not be opened",
+				withLogAttributes(fileAttributes, "error", openErr)...)
 			results = append(results, uploadFailure(fileHeader.Filename, openErr))
 			status = http.StatusUnsupportedMediaType
 			continue
@@ -224,51 +248,98 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		content, readErr := io.ReadAll(io.LimitReader(file, maxUploadBytes+1))
 		_ = file.Close()
 		if readErr != nil {
+			s.logger.ErrorContext(r.Context(), "uploaded document could not be read",
+				withLogAttributes(fileAttributes, "error", readErr)...)
 			results = append(results, uploadFailure(fileHeader.Filename, readErr))
 			status = http.StatusBadRequest
 			continue
 		}
 		if len(content) > maxUploadBytes {
-			results = append(results, uploadFailure(fileHeader.Filename, errors.New("file exceeds 20 MiB")))
+			limitErr := errors.New("file exceeds 20 MiB")
+			s.logger.WarnContext(r.Context(), "uploaded document exceeds size limit",
+				withLogAttributes(fileAttributes, "actual_size_bytes", len(content), "error", limitErr)...)
+			results = append(results, uploadFailure(fileHeader.Filename, limitErr))
 			status = http.StatusRequestEntityTooLarge
 			continue
 		}
 		documentID, idErr := randomID()
 		if idErr != nil {
+			s.logger.ErrorContext(r.Context(), "document identity creation failed",
+				withLogAttributes(fileAttributes, "error", idErr)...)
 			http.Error(w, "could not create document identity", http.StatusInternalServerError)
 			return
 		}
 		artifactID, artifactErr := randomID()
 		if artifactErr != nil {
+			s.logger.ErrorContext(r.Context(), "document artifact identity creation failed",
+				withLogAttributes(fileAttributes, "document_id", documentID, "error", artifactErr)...)
 			http.Error(w, "could not create artifact identity", http.StatusInternalServerError)
 			return
 		}
+		processingStarted := time.Now()
 		text, processorAvailable, processErr := processWithWorker(
 			r.Context(), fileHeader.Filename, content, "direct-upload", artifactID,
 		)
-		if processErr != nil {
-			results = append(results, uploadFailure(fileHeader.Filename, processErr))
-			status = http.StatusUnsupportedMediaType
-			continue
-		}
+		textSource := "document_processing_worker"
 		if !processorAvailable {
+			s.logger.WarnContext(r.Context(), "document processing worker unavailable; using built-in extractor",
+				withLogAttributes(fileAttributes, "document_id", documentID,
+					"worker", envOr("KNOWVERSE_PROCESSING_COMMAND", "knowverse-document-processing"))...)
+			textSource = "built_in_text_extractor"
+			s.logger.InfoContext(r.Context(), "built-in document text extraction started",
+				withLogAttributes(fileAttributes, "document_id", documentID)...)
 			text, processErr = extractText(fileHeader.Filename, content)
 		}
 		if processErr != nil {
+			s.logger.ErrorContext(r.Context(), "document text extraction failed",
+				withLogAttributes(fileAttributes, "document_id", documentID,
+					"worker_available", processorAvailable,
+					"duration_ms", time.Since(processingStarted).Milliseconds(),
+					"error", processErr)...)
 			results = append(results, uploadFailure(fileHeader.Filename, processErr))
 			status = http.StatusUnsupportedMediaType
 			continue
 		}
+		s.logger.InfoContext(r.Context(), "document text extraction completed",
+			withLogAttributes(fileAttributes, "document_id", documentID,
+				"source", textSource, "text_chars", utf8.RuneCountInString(text),
+				"duration_ms", time.Since(processingStarted).Milliseconds())...)
+		embeddingStarted := time.Now()
+		s.logger.InfoContext(r.Context(), "document embedding and vector indexing started",
+			withLogAttributes(fileAttributes, "document_id", documentID, "index", "in_memory")...)
 		chunks, indexErr := s.index.AddText(
 			r.Context(), s.provider, auth.Scope,
 			documentID, "v1", "direct-upload", fileHeader.Filename,
 			text, 900, 120,
 		)
 		if indexErr != nil {
+			s.logger.ErrorContext(r.Context(), "document embedding or vector indexing failed",
+				withLogAttributes(fileAttributes, "document_id", documentID,
+					"duration_ms", time.Since(embeddingStarted).Milliseconds(),
+					"error", indexErr)...)
 			results = append(results, uploadFailure(fileHeader.Filename, indexErr))
 			status = http.StatusBadGateway
 			continue
 		}
+		if err := s.repository.CreateDocument(auth.Scope, domain.Document{
+			ID: documentID, TenantID: auth.Scope.TenantID, WorkspaceID: auth.Scope.WorkspaceID,
+			LogicalURI: "upload://" + documentID, Status: domain.DocumentActive,
+			AuditFields: domain.NewAuditFields(time.Now().UTC()),
+		}); err != nil {
+			s.logger.ErrorContext(r.Context(), "document catalog record could not be created",
+				withLogAttributes(fileAttributes, "document_id", documentID, "error", err)...)
+			results = append(results, uploadFailure(fileHeader.Filename, err))
+			status = http.StatusInternalServerError
+			continue
+		}
+		s.logger.InfoContext(r.Context(), "document embedding and vector indexing completed",
+			withLogAttributes(fileAttributes, "document_id", documentID,
+				"chunk_count", len(chunks), "index", "in_memory",
+				"duration_ms", time.Since(embeddingStarted).Milliseconds())...)
+		s.logger.InfoContext(r.Context(), "document indexed",
+			withLogAttributes(fileAttributes, "document_id", documentID,
+				"artifact_id", artifactID, "chunk_count", len(chunks),
+				"storage", "in_memory_until_server_stops")...)
 		results = append(results, map[string]any{
 			"filename": fileHeader.Filename, "document_id": documentID,
 			"chunks": len(chunks), "status": "indexed",
@@ -346,6 +417,12 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	for _, candidate := range candidates {
 		if _, authErr := s.authorizer.Authorize(auth, candidate.Chunk.DocumentID, domain.PermissionRead); authErr == nil {
 			authorized = append(authorized, candidate)
+		} else if errors.Is(authErr, security.ErrAuditFailure) {
+			s.logger.ErrorContext(r.Context(), "document authorization audit failed",
+				withLogAttributes(attributes, "document_id", candidate.Chunk.DocumentID,
+					"error", authErr)...)
+			http.Error(w, "document authorization unavailable", http.StatusInternalServerError)
+			return
 		}
 	}
 	s.logger.InfoContext(r.Context(), "chat component completed",
@@ -468,6 +545,29 @@ func (s *Server) LocalDevelopmentMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func (s *Server) TrustedGatewayMiddleware(next http.Handler, gatewayToken string) (http.Handler, error) {
+	if len(gatewayToken) < 32 {
+		return nil, errors.New("trusted gateway token must contain at least 32 characters")
+	}
+	identityHandler := security.RequireAuthorizationWithMapper(security.HeaderIdentityMapper{}, next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		provided := r.Header.Get("X-Knowverse-Gateway-Token")
+		r.Header.Del("X-Knowverse-Gateway-Token")
+		if !strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api/health" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if len(provided) != len(gatewayToken) ||
+			subtle.ConstantTimeCompare([]byte(provided), []byte(gatewayToken)) != 1 {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"type":"about:blank","title":"Unauthorized","status":401}`)
+			return
+		}
+		identityHandler.ServeHTTP(w, r)
+	}), nil
 }
 
 func (s *Server) RequestLoggingMiddleware(next http.Handler) http.Handler {
