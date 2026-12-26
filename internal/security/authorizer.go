@@ -21,6 +21,7 @@ func NewAuthorizer(repository *domain.MemoryRepository) *Authorizer {
 }
 
 func (a *Authorizer) Authorize(auth AuthorizationContext, documentID string, permission domain.Permission) (bool, error) {
+	// TenantId, workspaceId, PrincipalID are not null
 	if err := auth.Validate(); err != nil {
 		return false, a.denied(auth, documentID, err.Error(), err)
 	}

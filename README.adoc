@@ -1,10 +1,13 @@
 :toc:
 :toclevels: 5
 
-== Knowverse
+= Knowverse
 
-- A multi-tenant Enterprise RAG (Retrieval-Augmented Generation) platform that can be adopted by organizations across different industries(Eg: Education(Schools), Software, Real Estate(Housing Socities, Builders) etc) without requiring them to build and maintain their own dedicated AI/RAG engineering teams.
-- Any organization can connect their existing data sources, upload documents, configure its knowledge workspace, and immediately start asking questions about its organizational information.
+- A multi-tenant Enterprise RAG (Retrieval-Augmented Generation) platform that can be adopted by organizations
+ across different industries(Eg: Education(Schools), Software, Real Estate(Housing Socities, Builders) etc) 
+ without requiring them to build and maintain their own dedicated AI/RAG engineering teams.
+- Any organization can connect their existing data sources, upload documents, configure its knowledge 
+workspace, and immediately start asking questions about its organizational information.
 
 == Start Knowverse
 === Windows (PowerShell)
@@ -17,13 +20,21 @@ kubectl port-forward --namespace knowverse service/knowverse-edge 8443:443
 
 kubectl scale deployment,statefulset --all --replicas=0 --namespace knowverse
 kubectl delete namespace knowverse
+
+// Build 1 pod
 ----
 
 Open `https://localhost:8443` in a browser. The local TLS certificate is self-signed, so a
-certificate warning is expected. This profile uses a local development identity and must not be
-used as a production authentication configuration.
+certificate warning is expected.
 
 image::/images/webui.png[Diagram]
+
+```
+                  |---Edge--|           |----API----|     |---Upstream---|
+Client --HTTPS--> 443/8443  |---HTTP-->8094 Gateway |--->8093            |
+                  |---------|           |-----------|     |--------------|
+Response travels on same path
+```
 
 == Documentation
 - link:./docs/architecture.adoc[Architecture]

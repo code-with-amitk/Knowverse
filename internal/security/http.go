@@ -132,12 +132,12 @@ func newTraceID() (string, error) {
 	return hex.EncodeToString(id[:]), nil
 }
 
-// RequireAuthorizationWithMapper is for deployments that authenticate at a trusted
-// gateway and overwrite all identity headers before forwarding requests.
+// Return a HTTP Handler
 func RequireAuthorizationWithMapper(mapper interface {
 	Headers(*http.Request) map[string]any
 }, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+
+	f := func(w http.ResponseWriter, r *http.Request) {
 		claims, err := (HeaderClaimsMapper{}).Map(mapper.Headers(r))
 		if err != nil {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -154,5 +154,6 @@ func RequireAuthorizationWithMapper(mapper interface {
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))
-	})
+	}
+	return http.HandlerFunc(f)
 }

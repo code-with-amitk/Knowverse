@@ -50,13 +50,9 @@ func New(provider models.Provider) (*Server, error) {
 	return NewWithLogger(provider, slog.Default(), false)
 }
 
-func NewWithLogger(provider models.Provider, logger *slog.Logger, logQueryText bool) (*Server, error) {
-	if provider == nil {
-		return nil, errors.New("model provider is required")
-	}
-	if logger == nil {
-		return nil, errors.New("logger is required")
-	}
+func CreateTenantWorkspaceUserRoleMembership() (*domain.MemoryRepository, error) {
+
+	// Create a new structure
 	repository := domain.NewMemoryRepository()
 	now := time.Now().UTC()
 	scope := domain.Scope{
@@ -66,12 +62,16 @@ func NewWithLogger(provider models.Provider, logger *slog.Logger, logQueryText b
 	principalID := envOr("KNOWVERSE_LOCAL_PRINCIPAL", "local-user")
 	subject := envOr("KNOWVERSE_LOCAL_SUBJECT", "local-subject")
 
-	if err := repository.CreateTenant(domain.Tenant{
+	tenant := domain.Tenant{
 		ID: scope.TenantID, Name: "Local workspace", Status: domain.TenantActive,
 		AuditFields: domain.NewAuditFields(now),
-	}); err != nil {
+	}
+	// set tenant value in structure
+	if err := repository.CreateTenant(tenant); err != nil {
 		return nil, err
 	}
+
+	// set workspace, user, role, membership in struct
 	if err := repository.CreateWorkspace(scope, domain.Workspace{
 		ID: scope.WorkspaceID, TenantID: scope.TenantID,
 		Name: "Default workspace", Status: domain.WorkspaceActive,
@@ -100,19 +100,43 @@ func NewWithLogger(provider models.Provider, logger *slog.Logger, logQueryText b
 		return nil, err
 	}
 
+	return repository, nil
+}
+
+func NewWithLogger(provider models.Provider, logger *slog.Logger, logQueryText bool) (*Server, error) {
+	logger.Debug("NewWithLogger()")
+
+	if provider == nil {
+		return nil, errors.New("model provider is required")
+	}
+	if logger == nil {
+		return nil, errors.New("logger is required")
+	}
+
+	repository, err := CreateTenantWorkspaceUserRoleMembership()
+	if err != nil {
+		return nil, err
+	}
+
 	staticFiles, err := fs.Sub(webFiles, "web")
 	if err != nil {
 		return nil, fmt.Errorf("load embedded console assets: %w", err)
 	}
+	// Read index.html as bytes
 	indexPage, err := webFiles.ReadFile("web/index.html")
 	if err != nil {
 		return nil, fmt.Errorf("load console index: %w", err)
 	}
 	server := &Server{
-		provider: provider, index: retrieval.NewIndex(),
-		authorizer: security.NewAuthorizer(repository), repository: repository,
-		mux: http.NewServeMux(), static: http.FileServer(http.FS(staticFiles)),
-		indexPage: indexPage, logger: logger, logQueryText: logQueryText,
+		provider:     provider,
+		index:        retrieval.NewIndex(),
+		authorizer:   security.NewAuthorizer(repository),
+		repository:   repository,
+		mux:          http.NewServeMux(),
+		static:       http.FileServer(http.FS(staticFiles)),
+		indexPage:    indexPage,
+		logger:       logger,
+		logQueryText: logQueryText,
 	}
 	server.routes()
 	return server, nil
@@ -191,6 +215,7 @@ func (s *Server) sources(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
+	s.logger.Debug("Inside upload()")
 	auth, err := security.FromContext(r.Context())
 	if err != nil {
 		s.logger.WarnContext(r.Context(), "document upload rejected: authorization context missing",
@@ -547,12 +572,13 @@ func (s *Server) LocalDevelopmentMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// http.Handler is a simple HTTP Handler function which returns next.ServeHTTP
 func (s *Server) TrustedGatewayMiddleware(next http.Handler, gatewayToken string) (http.Handler, error) {
 	if len(gatewayToken) < 32 {
 		return nil, errors.New("trusted gateway token must contain at least 32 characters")
 	}
 	identityHandler := security.RequireAuthorizationWithMapper(security.HeaderIdentityMapper{}, next)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f := func(w http.ResponseWriter, r *http.Request) {
 		provided := r.Header.Get("X-Knowverse-Gateway-Token")
 		r.Header.Del("X-Knowverse-Gateway-Token")
 		if !strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api/health" {
@@ -567,11 +593,14 @@ func (s *Server) TrustedGatewayMiddleware(next http.Handler, gatewayToken string
 			return
 		}
 		identityHandler.ServeHTTP(w, r)
-	}), nil
+	}
+
+	return http.HandlerFunc(f), nil
 }
 
 func (s *Server) RequestLoggingMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// Return HTTP Handler Function Pointer
+	f := func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		response := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		auth, _ := security.FromContext(r.Context())
@@ -590,7 +619,8 @@ func (s *Server) RequestLoggingMiddleware(next http.Handler) http.Handler {
 		s.logger.InfoContext(r.Context(), "http request completed",
 			withLogAttributes(attributes, "status", response.status,
 				"duration_ms", time.Since(started).Milliseconds())...)
-	})
+	}
+	return http.HandlerFunc(f)
 }
 
 func withLogAttributes(attributes []any, additions ...any) []any {

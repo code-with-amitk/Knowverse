@@ -10,16 +10,23 @@ const docCount = document.querySelector("#doc-count");
 let indexedDocuments = 0;
 
 async function uploadFiles(files) {
-  if (!files.length) return;
+  if (!files.length) {
+    console.log("No files selected");
+    return;
+  }
   uploadStatus.textContent = `Uploading ${files.length} file${files.length === 1 ? "" : "s"}…`;
   const form = new FormData();
   for (const file of files)
     form.append("files", file, file.webkitRelativePath || file.name);
   try {
+    // Create HTTP request
+    // https://code-with-amitk.github.io/Networking/OSI-Layers/Layer-7/HTTP/AdvDis_Features_Methods.html#methods
     const response = await fetch("/api/documents", {
       method: "POST",
       body: form,
     });
+    console.log("response:", response);
+
     const payload = await response.json();
     const results = payload.results || [];
     const indexed = results.filter((item) => item.status === "indexed");

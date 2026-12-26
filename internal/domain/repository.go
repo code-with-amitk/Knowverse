@@ -61,6 +61,11 @@ func cloneMap[T any](v map[string]T) map[string]T {
 	return out
 }
 
+/*
+Check TenantId, Name != ""
+mutex lock() struct MemoryRepository
+write into struct MemoryRepository
+*/
 func (r *MemoryRepository) CreateTenant(t Tenant) error {
 	if strings.TrimSpace(t.ID) == "" || strings.TrimSpace(t.Name) == "" {
 		return ErrMissingScope

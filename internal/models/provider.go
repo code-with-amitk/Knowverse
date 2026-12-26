@@ -432,6 +432,7 @@ func (g *Gemini) post(ctx context.Context, path string, body, result any) error 
 	return nil
 }
 
+// Create new Ollama structure and return
 func NewOllama(config Config) (*Ollama, error) {
 	if config.Provider == "" {
 		config = DefaultConfig()

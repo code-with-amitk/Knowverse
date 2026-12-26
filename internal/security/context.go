@@ -40,6 +40,8 @@ func (s ServiceIdentity) Validate() error {
 }
 
 func (a AuthorizationContext) Validate() error {
+	// Validate the scope
+	// Check AuthorizationContext.Scope.TenantID & AuthorizationContext.Scope.WorkspaceID are not null
 	if err := a.Scope.Validate(true); err != nil {
 		return err
 	}
