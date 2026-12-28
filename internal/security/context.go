@@ -40,8 +40,8 @@ func (s ServiceIdentity) Validate() error {
 }
 
 func (a AuthorizationContext) Validate() error {
-	// Validate the scope
-	// Check AuthorizationContext.Scope.TenantID & AuthorizationContext.Scope.WorkspaceID are not null
+	// AuthorizationContext.Scope.TenantID != 0
+	// AuthorizationContext.Scope.WorkspaceID != 0
 	if err := a.Scope.Validate(true); err != nil {
 		return err
 	}
@@ -149,14 +149,14 @@ func FromContext(ctx context.Context) (AuthorizationContext, error) {
 	if ctx == nil {
 		return AuthorizationContext{}, ErrMissingAuthorization
 	}
-	auth, ok := ctx.Value(contextKey{}).(AuthorizationContext)
+	authContext, ok := ctx.Value(contextKey{}).(AuthorizationContext)
 	if !ok {
 		return AuthorizationContext{}, ErrMissingAuthorization
 	}
-	if err := auth.Validate(); err != nil {
+	if err := authContext.Validate(); err != nil {
 		return AuthorizationContext{}, fmt.Errorf("%w: %v", ErrMissingAuthorization, err)
 	}
-	return auth, nil
+	return authContext, nil
 }
 
 func WithServiceIdentity(parent context.Context, identity ServiceIdentity) (context.Context, error) {

@@ -35,10 +35,12 @@ const maxUploadBytes = 20 << 20
 var webFiles embed.FS
 
 type Server struct {
-	provider     models.Provider
-	index        *retrieval.Index
-	authorizer   *security.Authorizer
-	repository   *domain.MemoryRepository
+	provider   models.Provider
+	index      *retrieval.Index
+	authorizer *security.Authorizer
+	repository *domain.MemoryRepository
+	// ServeMux is an HTTP request multiplexer. It matches the URL of each incoming request
+	// against a list of registered patterns and calls the handler for the pattern that most closely matches the URL.
 	mux          *http.ServeMux
 	static       http.Handler
 	indexPage    []byte
@@ -128,11 +130,12 @@ func NewWithLogger(provider models.Provider, logger *slog.Logger, logQueryText b
 		return nil, fmt.Errorf("load console index: %w", err)
 	}
 	server := &Server{
-		provider:     provider,
-		index:        retrieval.NewIndex(),
-		authorizer:   security.NewAuthorizer(repository),
-		repository:   repository,
-		mux:          http.NewServeMux(),
+		provider:   provider,
+		index:      retrieval.NewIndex(),
+		authorizer: security.NewAuthorizer(repository),
+		repository: repository,
+		mux:        http.NewServeMux(),
+		// Returns a handler that serves HTTP requests with the contents of the file system rooted at root.
 		static:       http.FileServer(http.FS(staticFiles)),
 		indexPage:    indexPage,
 		logger:       logger,
@@ -216,6 +219,7 @@ func (s *Server) sources(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	s.logger.Debug("Inside upload()")
+
 	auth, err := security.FromContext(r.Context())
 	if err != nil {
 		s.logger.WarnContext(r.Context(), "document upload rejected: authorization context missing",
@@ -223,6 +227,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+
 	requestAttributes := []any{
 		"component", "console.document_upload",
 		"trace_id", auth.TraceID,
@@ -230,6 +235,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		"workspace_id", auth.Scope.WorkspaceID,
 		"principal_id", auth.PrincipalID,
 	}
+
 	if _, err := s.authorizer.Authorize(auth, "", domain.PermissionWrite); err != nil {
 		s.logger.WarnContext(r.Context(), "document upload rejected: write authorization denied",
 			withLogAttributes(requestAttributes, "error", err)...)
@@ -255,7 +261,9 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	s.logger.InfoContext(r.Context(), "document upload request accepted",
 		withLogAttributes(requestAttributes, "file_count", len(files))...)
 	results := make([]map[string]any, 0, len(files))
+
 	status := http.StatusOK
+
 	for _, fileHeader := range files {
 		fileAttributes := withLogAttributes(requestAttributes,
 			"filename", filepath.Base(fileHeader.Filename),
