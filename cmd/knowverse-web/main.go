@@ -19,6 +19,7 @@ import (
 func InitProvider(logger *slog.Logger, loggingConfig *observability.LoggingConfig) (*console.Server, error) {
 	// Fill the config struct
 	config := models.DefaultConfig()
+	config.Logger = logger
 	config.Provider = envOr("KNOWVERSE_MODEL_PROVIDER", config.Provider)
 	config.Model = envOr("KNOWVERSE_MODEL_NAME", config.Model)
 	config.EmbeddingModel = envOr("KNOWVERSE_EMBEDDING_MODEL", config.EmbeddingModel)

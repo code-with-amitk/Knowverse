@@ -76,6 +76,23 @@ func TestOllamaCannotBeRepointedToExternalHost(t *testing.T) {
 	}
 }
 
+func TestOllamaAllowsDockerDesktopHostAndApprovedExternalEndpoint(t *testing.T) {
+	config := DefaultConfig()
+	config.BaseURL = "http://host.docker.internal:11434"
+	if _, err := NewOllama(config); err != nil {
+		t.Fatalf("Docker Desktop host alias rejected: %v", err)
+	}
+
+	config.BaseURL = "https://ollama.example.internal"
+	if _, err := NewOllama(config); err == nil {
+		t.Fatal("remote Ollama endpoint accepted without explicit approval")
+	}
+	config.ExternalAllowed = true
+	if _, err := NewOllama(config); err != nil {
+		t.Fatalf("approved remote Ollama endpoint rejected: %v", err)
+	}
+}
+
 func TestOpenAICompatibleProviderUsesConfiguredEndpoint(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

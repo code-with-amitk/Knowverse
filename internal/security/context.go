@@ -149,6 +149,7 @@ func FromContext(ctx context.Context) (AuthorizationContext, error) {
 	if ctx == nil {
 		return AuthorizationContext{}, ErrMissingAuthorization
 	}
+	// Retrieve existing value from Go Context
 	authContext, ok := ctx.Value(contextKey{}).(AuthorizationContext)
 	if !ok {
 		return AuthorizationContext{}, ErrMissingAuthorization

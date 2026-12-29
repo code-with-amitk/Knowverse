@@ -15,6 +15,7 @@ import (
 	"log"
 	"log/slog"
 	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"os"
@@ -131,7 +132,7 @@ func NewWithLogger(provider models.Provider, logger *slog.Logger, logQueryText b
 	}
 	server := &Server{
 		provider:   provider,
-		index:      retrieval.NewIndex(),
+		index:      retrieval.NewIndex(logger),
 		authorizer: security.NewAuthorizer(repository),
 		repository: repository,
 		mux:        http.NewServeMux(),
@@ -217,8 +218,54 @@ func (s *Server) sources(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) ParseReqBodyAsMultiPart(w http.ResponseWriter, r *http.Request, requestAttributes []any) []*multipart.FileHeader {
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
+	// Parses a request body as multipart/form-data
+	if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
+		s.logger.WarnContext(r.Context(), "document upload request could not be parsed",
+			withLogAttributes(requestAttributes, "error", err)...)
+		http.Error(w, "upload is invalid or exceeds 20 MiB", http.StatusRequestEntityTooLarge)
+		return nil
+	}
+	// MultipartForm is the parsed multipart form, including file uploads.
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+	files := r.MultipartForm.File["files"]
+	if len(files) == 0 {
+		s.logger.WarnContext(r.Context(), "document upload request contains no files", requestAttributes...)
+		http.Error(w, "at least one file is required", http.StatusBadRequest)
+		return nil
+	}
+	s.logger.InfoContext(r.Context(), "document upload request accepted",
+		withLogAttributes(requestAttributes, "file_count", len(files))...)
+	return files
+}
+
+func (s *Server) GetDocumentIdArtifactId(w http.ResponseWriter, r *http.Request, fileAttributes []any) (string, string, error) {
+	documentID, idErr := randomID()
+	if idErr != nil {
+		s.logger.ErrorContext(r.Context(), "document identity creation failed",
+			withLogAttributes(fileAttributes, "error", idErr)...)
+		http.Error(w, "could not create document identity", http.StatusInternalServerError)
+		return "", "", idErr
+	}
+
+	artifactID, artifactErr := randomID()
+	if artifactErr != nil {
+		s.logger.ErrorContext(r.Context(), "document artifact identity creation failed",
+			withLogAttributes(fileAttributes, "document_id", documentID, "error", artifactErr)...)
+		http.Error(w, "could not create artifact identity", http.StatusInternalServerError)
+		return "", "", artifactErr
+	}
+	return documentID, artifactID, nil
+}
+
+// Method Reciever
+// https://code-with-amitk.github.io/Languages/Programming/Go/Types.html#methodreceiver
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	s.logger.Debug("Inside upload()")
+	status := http.StatusOK
 
 	auth, err := security.FromContext(r.Context())
 	if err != nil {
@@ -242,34 +289,22 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
-	if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
-		s.logger.WarnContext(r.Context(), "document upload request could not be parsed",
-			withLogAttributes(requestAttributes, "error", err)...)
-		http.Error(w, "upload is invalid or exceeds 20 MiB", http.StatusRequestEntityTooLarge)
+
+	files := s.ParseReqBodyAsMultiPart(w, r, requestAttributes)
+	if files == nil {
 		return
 	}
-	if r.MultipartForm != nil {
-		defer r.MultipartForm.RemoveAll()
-	}
-	files := r.MultipartForm.File["files"]
-	if len(files) == 0 {
-		s.logger.WarnContext(r.Context(), "document upload request contains no files", requestAttributes...)
-		http.Error(w, "at least one file is required", http.StatusBadRequest)
-		return
-	}
-	s.logger.InfoContext(r.Context(), "document upload request accepted",
-		withLogAttributes(requestAttributes, "file_count", len(files))...)
 	results := make([]map[string]any, 0, len(files))
 
-	status := http.StatusOK
-
 	for _, fileHeader := range files {
+		// file attributes
 		fileAttributes := withLogAttributes(requestAttributes,
 			"filename", filepath.Base(fileHeader.Filename),
 			"size_bytes", fileHeader.Size,
 			"content_type", fileHeader.Header.Get("Content-Type"))
 		s.logger.InfoContext(r.Context(), "uploaded document received", fileAttributes...)
+
+		// open file header
 		file, openErr := fileHeader.Open()
 		if openErr != nil {
 			s.logger.ErrorContext(r.Context(), "uploaded document could not be opened",
@@ -278,6 +313,8 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusUnsupportedMediaType
 			continue
 		}
+
+		// Read complete file
 		content, readErr := io.ReadAll(io.LimitReader(file, maxUploadBytes+1))
 		_ = file.Close()
 		if readErr != nil {
@@ -287,6 +324,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusBadRequest
 			continue
 		}
+
 		if len(content) > maxUploadBytes {
 			limitErr := errors.New("file exceeds 20 MiB")
 			s.logger.WarnContext(r.Context(), "uploaded document exceeds size limit",
@@ -295,25 +333,20 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusRequestEntityTooLarge
 			continue
 		}
-		documentID, idErr := randomID()
-		if idErr != nil {
-			s.logger.ErrorContext(r.Context(), "document identity creation failed",
-				withLogAttributes(fileAttributes, "error", idErr)...)
-			http.Error(w, "could not create document identity", http.StatusInternalServerError)
+
+		documentID, artifactID, err := s.GetDocumentIdArtifactId(w, r, fileAttributes)
+		if err != nil {
 			return
 		}
-		artifactID, artifactErr := randomID()
-		if artifactErr != nil {
-			s.logger.ErrorContext(r.Context(), "document artifact identity creation failed",
-				withLogAttributes(fileAttributes, "document_id", documentID, "error", artifactErr)...)
-			http.Error(w, "could not create artifact identity", http.StatusInternalServerError)
-			return
-		}
+
 		processingStarted := time.Now()
+
+		// Process file with worker
 		text, processorAvailable, processErr := processWithWorker(
 			r.Context(), fileHeader.Filename, content, "direct-upload", artifactID,
 		)
 		textSource := "document_processing_worker"
+
 		if !processorAvailable {
 			s.logger.WarnContext(r.Context(), "document processing worker unavailable; using built-in extractor",
 				withLogAttributes(fileAttributes, "document_id", documentID,
@@ -321,7 +354,9 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 			textSource = "built_in_text_extractor"
 			s.logger.InfoContext(r.Context(), "built-in document text extraction started",
 				withLogAttributes(fileAttributes, "document_id", documentID)...)
-			text, processErr = extractText(fileHeader.Filename, content)
+
+			// Extract document text
+			text, processErr = extractText(s, fileHeader.Filename, content)
 		}
 		if processErr != nil {
 			s.logger.ErrorContext(r.Context(), "document text extraction failed",
@@ -333,10 +368,14 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusUnsupportedMediaType
 			continue
 		}
+
+		// Document extraction completed
 		s.logger.InfoContext(r.Context(), "document text extraction completed",
 			withLogAttributes(fileAttributes, "document_id", documentID,
 				"source", textSource, "text_chars", utf8.RuneCountInString(text),
 				"duration_ms", time.Since(processingStarted).Milliseconds())...)
+
+		// Document Embedding
 		embeddingStarted := time.Now()
 		s.logger.InfoContext(r.Context(), "document embedding and vector indexing started",
 			withLogAttributes(fileAttributes, "document_id", documentID, "index", "in_memory")...)
@@ -506,18 +545,22 @@ func buildPrompt(query string, candidates []retrieval.Candidate) string {
 	return builder.String()
 }
 
-func extractText(filename string, content []byte) (string, error) {
+func extractText(s *Server, filename string, content []byte) (string, error) {
+	s.logger.Debug("extractText() started")
+
 	if !utf8.Valid(content) {
 		return "", errors.New("file is not valid UTF-8 text; this local console accepts TXT and CSV")
 	}
 	switch strings.ToLower(filepath.Ext(filename)) {
 	case ".txt", ".md", ".log":
+		s.logger.Debug("extractText() Received .txt file")
 		text := strings.TrimSpace(string(content))
 		if text == "" {
 			return "", errors.New("text file is empty")
 		}
 		return text, nil
 	case ".csv":
+		s.logger.Debug("extractText() Received .csv file")
 		reader := csv.NewReader(strings.NewReader(string(content)))
 		reader.FieldsPerRecord = -1
 		records, err := reader.ReadAll()

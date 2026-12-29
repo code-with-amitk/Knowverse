@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -69,6 +70,7 @@ type Config struct {
 	ExternalAllowed   bool
 	ExternalAPIKeyEnv string
 	Timeout           time.Duration
+	Logger            *slog.Logger `json:"-"`
 }
 
 func DefaultConfig() Config {
@@ -79,6 +81,13 @@ func DefaultConfig() Config {
 		BaseURL:        "http://127.0.0.1:11434",
 		Timeout:        60 * time.Second,
 	}
+}
+
+func normalizeConfigLogger(config Config) Config {
+	if config.Logger == nil {
+		config.Logger = slog.Default()
+	}
+	return config
 }
 
 func (c Config) Validate() error {
@@ -120,6 +129,7 @@ type Gemini struct {
 }
 
 func NewOpenAICompatible(config Config) (*OpenAICompatible, error) {
+	config = normalizeConfigLogger(config)
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
@@ -231,9 +241,12 @@ func (p *OpenAICompatible) post(ctx context.Context, path string, body, result a
 }
 
 func NewProvider(config Config) (Provider, error) {
+	logger := config.Logger
 	if config.Provider == "" {
 		config = DefaultConfig()
+		config.Logger = logger
 	}
+	config = normalizeConfigLogger(config)
 	switch config.Provider {
 	case "ollama":
 		return NewOllama(config)
@@ -249,6 +262,7 @@ func NewProvider(config Config) (Provider, error) {
 }
 
 func NewAnthropic(config Config) (*Anthropic, error) {
+	config = normalizeConfigLogger(config)
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
@@ -266,6 +280,7 @@ func NewAnthropic(config Config) (*Anthropic, error) {
 		embeddingBaseURL = "http://127.0.0.1:11434"
 	}
 	embeddingConfig := DefaultConfig()
+	embeddingConfig.Logger = config.Logger
 	embeddingConfig.BaseURL = embeddingBaseURL
 	embeddingConfig.EmbeddingModel = config.EmbeddingModel
 	embedder, err := NewOllama(embeddingConfig)
@@ -331,6 +346,7 @@ func (a *Anthropic) Generate(ctx context.Context, system, prompt string) (string
 }
 
 func NewGemini(config Config) (*Gemini, error) {
+	config = normalizeConfigLogger(config)
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
@@ -434,16 +450,19 @@ func (g *Gemini) post(ctx context.Context, path string, body, result any) error 
 
 // Create new Ollama structure and return
 func NewOllama(config Config) (*Ollama, error) {
+	logger := config.Logger
 	if config.Provider == "" {
 		config = DefaultConfig()
+		config.Logger = logger
 	}
+	config = normalizeConfigLogger(config)
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
 	if config.Provider != "ollama" {
 		return nil, fmt.Errorf("Ollama adapter cannot use provider %q", config.Provider)
 	}
-	if err := validateLocalOllamaURL(config.BaseURL); err != nil {
+	if err := validateOllamaURL(config.BaseURL, config.ExternalAllowed); err != nil {
 		return nil, err
 	}
 	return &Ollama{
@@ -452,7 +471,7 @@ func NewOllama(config Config) (*Ollama, error) {
 	}, nil
 }
 
-func validateLocalOllamaURL(baseURL string) error {
+func validateOllamaURL(baseURL string, externalAllowed bool) error {
 	parsed, err := url.Parse(baseURL)
 	if err != nil || parsed.Host == "" {
 		return errors.New("Ollama base URL must be a valid loopback URL")
@@ -464,14 +483,26 @@ func validateLocalOllamaURL(baseURL string) error {
 		return errors.New("Ollama base URL must not contain credentials, query, or fragment")
 	}
 	host := parsed.Hostname()
+	// Allow knowverse running on docker desktop
+	if strings.EqualFold(host, "host.docker.internal") {
+		return nil
+	}
+
 	ip := net.ParseIP(host)
-	if (ip == nil || !ip.IsLoopback()) && !strings.EqualFold(host, "localhost") {
+	if (ip == nil || !ip.IsLoopback()) && !strings.EqualFold(host, "localhost") && !externalAllowed {
 		return errors.New("Ollama must be local; external providers require explicit workspace approval")
 	}
 	return nil
 }
 
 func (o *Ollama) Embed(ctx context.Context, text string) ([]float64, Usage, error) {
+
+	o.config.Logger.InfoContext(ctx, "Ollama Embed()",
+		"provider", "ollama",
+		"model", o.config.EmbeddingModel,
+		"text_chars", len(text),
+	)
+
 	started := time.Now()
 	payload := struct {
 		Model string `json:"model"`
@@ -480,7 +511,12 @@ func (o *Ollama) Embed(ctx context.Context, text string) ([]float64, Usage, erro
 	var response struct {
 		Embeddings [][]float64 `json:"embeddings"`
 	}
+
+	// https://code-with-amitk.github.io/Machine%20Learning/ML_Models/Ollama.html
 	if err := o.post(ctx, "/api/embed", payload, &response); err != nil {
+		o.config.Logger.ErrorContext(ctx, "Ollama HTTP POST /api/embed failed",
+			"error", err,
+		)
 		return nil, Usage{}, err
 	}
 	if len(response.Embeddings) == 0 || len(response.Embeddings[0]) == 0 {

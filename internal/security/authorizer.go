@@ -29,11 +29,11 @@ func (a *Authorizer) Authorize(auth AuthorizationContext, documentID string, per
 		err := domain.ErrUnauthorized
 		return false, a.denied(auth, documentID, err.Error(), err)
 	}
-	tenant, err := a.repository.GetTenant(auth.Scope, auth.Scope.TenantID)
+	tenant, err := a.repository.GetTenantFromMemoryRepository(auth.Scope, auth.Scope.TenantID)
 	if err != nil || tenant.Status != domain.TenantActive {
 		return false, a.denied(auth, documentID, "tenant is not active", domain.ErrUnauthorized)
 	}
-	workspace, err := a.repository.GetWorkspace(auth.Scope, auth.Scope.WorkspaceID)
+	workspace, err := a.repository.GetWorkspaceFromMemoryRepository(auth.Scope, auth.Scope.WorkspaceID)
 	if err != nil || workspace.Status != domain.WorkspaceActive {
 		return false, a.denied(auth, documentID, "workspace is not active", domain.ErrUnauthorized)
 	}

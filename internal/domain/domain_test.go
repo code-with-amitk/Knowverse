@@ -197,7 +197,7 @@ func TestSoftDeleteAndWorkspaceTransition(t *testing.T) {
 	if err := repo.TransitionWorkspace(scope, "workspace-a", WorkspaceDeleted); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.GetWorkspace(scope, "workspace-a"); !errors.Is(err, ErrNotFound) {
+	if _, err := repo.GetWorkspaceFromMemoryRepository(scope, "workspace-a"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("soft-deleted workspace visible: %v", err)
 	}
 }

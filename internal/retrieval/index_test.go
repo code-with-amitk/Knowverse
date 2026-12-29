@@ -29,7 +29,7 @@ func (f *failSecondEmbedder) Embed(_ context.Context, _ string) ([]float64, mode
 }
 
 func TestHybridSearchIsTenantScopedAndCitesOffsets(t *testing.T) {
-	index := NewIndex()
+	index := NewIndex(nil)
 	scope := domain.Scope{TenantID: "tenant-a", WorkspaceID: "workspace-a"}
 	chunk := Chunk{
 		ID: "chunk-a", TenantID: scope.TenantID, WorkspaceID: scope.WorkspaceID,
@@ -93,7 +93,7 @@ func TestQueryPlanningAndStructuredQueryAllowlist(t *testing.T) {
 }
 
 func TestNoAnswerWhenEvidenceIsWeak(t *testing.T) {
-	index := NewIndex()
+	index := NewIndex(nil)
 	scope := domain.Scope{TenantID: "tenant-a", WorkspaceID: "workspace-a"}
 	chunk := Chunk{
 		ID: "chunk-a", TenantID: scope.TenantID, WorkspaceID: scope.WorkspaceID,
@@ -126,7 +126,7 @@ func TestChunkOffsetsAreSourceCharacterOffsets(t *testing.T) {
 }
 
 func TestFailedEmbeddingDoesNotPartiallyIndexDocument(t *testing.T) {
-	index := NewIndex()
+	index := NewIndex(nil)
 	scope := domain.Scope{TenantID: "tenant-a", WorkspaceID: "workspace-a"}
 	provider := &failSecondEmbedder{}
 	if _, err := index.AddText(

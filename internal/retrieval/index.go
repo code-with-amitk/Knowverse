@@ -4,6 +4,7 @@ package retrieval
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math"
 	"sort"
 	"strings"
@@ -76,9 +77,18 @@ type Reranker interface {
 type Index struct {
 	mu     sync.RWMutex
 	chunks map[string]Chunk
+	logger *slog.Logger
 }
 
-func NewIndex() *Index { return &Index{chunks: make(map[string]Chunk)} }
+func NewIndex(logger *slog.Logger) *Index {
+	if logger == nil {
+		panic("logger is required")
+	}
+	return &Index{
+		chunks: make(map[string]Chunk),
+		logger: logger,
+	}
+}
 
 func chunkKey(scope Scope, id string) string {
 	return scope.TenantID + "/" + scope.WorkspaceID + "/" + id
@@ -254,17 +264,31 @@ func ValidateStructuredQuery(query StructuredQuery, tenantID string, allowlist m
 }
 
 func (i *Index) AddText(ctx context.Context, provider models.EmbeddingProvider, scope Scope, documentID, versionID, sourceID, sourceName, text string, chunkSize, overlap int) ([]Chunk, error) {
+	i.logger.Debug("Inside AddText()")
+
 	if err := scope.Validate(true); err != nil {
+		i.logger.ErrorContext(ctx, "scope validation failed",
+			"document_id", documentID,
+			"error", err,
+		)
 		return nil, err
 	}
 	parts, err := SplitText(text, chunkSize, overlap)
 	if err != nil {
+		i.logger.ErrorContext(ctx, "text splitting failed",
+			"document_id", documentID,
+			"error", err,
+		)
 		return nil, err
 	}
 	result := make([]Chunk, 0, len(parts))
 	for ordinal, part := range parts {
 		vector, _, err := provider.Embed(ctx, part.Text)
 		if err != nil {
+			i.logger.ErrorContext(ctx, "Provider Embedding failed",
+				"document_id", documentID,
+				"error", err,
+			)
 			return nil, err
 		}
 		chunk := Chunk{

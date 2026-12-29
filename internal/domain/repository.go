@@ -46,7 +46,7 @@ func key(scope Scope, id string) (string, error) {
 	return scope.TenantID + "/" + scope.WorkspaceID + "/" + id, nil
 }
 
-func tenantKey(scope Scope) (string, error) {
+func GetTenantIDFromScope(scope Scope) (string, error) {
 	if err := scope.Validate(false); err != nil {
 		return "", err
 	}
@@ -82,9 +82,9 @@ func (r *MemoryRepository) CreateTenant(t Tenant) error {
 	return nil
 }
 
-func (r *MemoryRepository) GetTenant(scope Scope, id string) (*Tenant, error) {
+func (r *MemoryRepository) GetTenantFromMemoryRepository(scope Scope, id string) (*Tenant, error) {
 	scope.TenantID = id
-	tid, err := tenantKey(scope)
+	tid, err := GetTenantIDFromScope(scope)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +98,7 @@ func (r *MemoryRepository) GetTenant(scope Scope, id string) (*Tenant, error) {
 }
 
 func (r *MemoryRepository) TransitionTenant(scope Scope, id string, next TenantStatus) error {
-	tid, err := tenantKey(scope)
+	tid, err := GetTenantIDFromScope(scope)
 	if err != nil {
 		return err
 	}
@@ -125,7 +125,7 @@ func (r *MemoryRepository) TransitionTenant(scope Scope, id string, next TenantS
 }
 
 func (r *MemoryRepository) CreateWorkspace(scope Scope, w Workspace) error {
-	tid, err := tenantKey(scope)
+	tid, err := GetTenantIDFromScope(scope)
 	if err != nil {
 		return err
 	}
@@ -153,7 +153,7 @@ func (r *MemoryRepository) CreateWorkspace(scope Scope, w Workspace) error {
 }
 
 func (r *MemoryRepository) CreateUser(scope Scope, u User) error {
-	tid, err := tenantKey(scope)
+	tid, err := GetTenantIDFromScope(scope)
 	if err != nil {
 		return err
 	}
@@ -182,7 +182,7 @@ func (r *MemoryRepository) CreateUser(scope Scope, u User) error {
 }
 
 func (r *MemoryRepository) CreateMembership(scope Scope, m Membership) error {
-	tid, err := tenantKey(scope)
+	tid, err := GetTenantIDFromScope(scope)
 	if err != nil {
 		return err
 	}
@@ -214,7 +214,7 @@ func (r *MemoryRepository) CreateMembership(scope Scope, m Membership) error {
 }
 
 func (r *MemoryRepository) CreateRole(scope Scope, role Role) error {
-	tid, err := tenantKey(scope)
+	tid, err := GetTenantIDFromScope(scope)
 	if err != nil {
 		return err
 	}
@@ -244,7 +244,7 @@ func (r *MemoryRepository) CreateRole(scope Scope, role Role) error {
 }
 
 func (r *MemoryRepository) CreateGrant(scope Scope, grant Grant) error {
-	tid, err := tenantKey(scope)
+	tid, err := GetTenantIDFromScope(scope)
 	if err != nil {
 		return err
 	}
@@ -288,8 +288,8 @@ func (r *MemoryRepository) CreateGrant(scope Scope, grant Grant) error {
 	return nil
 }
 
-func (r *MemoryRepository) GetWorkspace(scope Scope, id string) (*Workspace, error) {
-	tid, err := tenantKey(scope)
+func (r *MemoryRepository) GetWorkspaceFromMemoryRepository(scope Scope, id string) (*Workspace, error) {
+	tid, err := GetTenantIDFromScope(scope)
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +308,7 @@ func (r *MemoryRepository) TransitionWorkspace(scope Scope, id string, next Work
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	tid, err := tenantKey(scope)
+	tid, err := GetTenantIDFromScope(scope)
 	if err != nil {
 		return err
 	}
@@ -613,7 +613,7 @@ func (r *MemoryRepository) GetMembership(scope Scope, userID string) (*Membershi
 }
 
 func (r *MemoryRepository) GetRole(scope Scope, roleID string) (*Role, error) {
-	tid, err := tenantKey(scope)
+	tid, err := GetTenantIDFromScope(scope)
 	if err != nil {
 		return nil, err
 	}
@@ -629,7 +629,7 @@ func (r *MemoryRepository) GetRole(scope Scope, roleID string) (*Role, error) {
 }
 
 func (r *MemoryRepository) GetGrant(scope Scope, principalID, roleID string) (*Grant, error) {
-	tid, err := tenantKey(scope)
+	tid, err := GetTenantIDFromScope(scope)
 	if err != nil {
 		return nil, err
 	}
@@ -715,7 +715,7 @@ func (r *MemoryRepository) RecordAudit(scope Scope, event AuditEvent) error {
 		return ErrMissingScope
 	}
 	if event.WorkspaceID != "" {
-		workspace, err := r.GetWorkspace(scope, event.WorkspaceID)
+		workspace, err := r.GetWorkspaceFromMemoryRepository(scope, event.WorkspaceID)
 		if err != nil {
 			return err
 		}
@@ -735,7 +735,7 @@ func (r *MemoryRepository) RecordAudit(scope Scope, event AuditEvent) error {
 }
 
 func (r *MemoryRepository) Audits(scope Scope) ([]AuditEvent, error) {
-	tid, err := tenantKey(scope)
+	tid, err := GetTenantIDFromScope(scope)
 	if err != nil {
 		return nil, err
 	}
