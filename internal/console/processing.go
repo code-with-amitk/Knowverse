@@ -51,6 +51,7 @@ func (b *boundedBuffer) Write(value []byte) (int, error) {
 }
 
 func processWithWorker(ctx context.Context, filename string, content []byte, sourceID, artifactID string) (string, bool, error) {
+
 	command := strings.TrimSpace(os.Getenv("KNOWVERSE_PROCESSING_COMMAND"))
 	if command == "" {
 		command = "knowverse-document-processing"
@@ -59,17 +60,20 @@ func processWithWorker(ctx context.Context, filename string, content []byte, sou
 	if err != nil {
 		return "", false, nil
 	}
+
 	extension := filepath.Ext(filepath.Base(filename))
 	temp, err := os.CreateTemp("", "knowverse-processing-*"+extension)
 	if err != nil {
 		return "", true, fmt.Errorf("create temporary processing file: %w", err)
 	}
 	tempPath := temp.Name()
+
 	defer func() {
 		if err := os.Remove(tempPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("remove temporary processing file: %v", err)
 		}
 	}()
+
 	if _, err := temp.Write(content); err != nil {
 		_ = temp.Close()
 		return "", true, fmt.Errorf("write temporary processing file: %w", err)
@@ -77,6 +81,7 @@ func processWithWorker(ctx context.Context, filename string, content []byte, sou
 	if err := temp.Close(); err != nil {
 		return "", true, fmt.Errorf("close temporary processing file: %w", err)
 	}
+
 	mediaType := mimeTypeFor(filename)
 	sourceMetadata, err := json.Marshal(map[string]string{"filename": filepath.Base(filename)})
 	if err != nil {
@@ -90,7 +95,9 @@ func processWithWorker(ctx context.Context, filename string, content []byte, sou
 		args = append(args, "--media-type", mediaType)
 	}
 	processingContext, cancel := context.WithTimeout(ctx, 45*time.Second)
+
 	defer cancel()
+
 	cmd := exec.CommandContext(processingContext, executable, args...)
 	stdout := &boundedBuffer{limit: 20 << 20}
 	stderr := &boundedBuffer{limit: 8 << 10}

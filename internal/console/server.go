@@ -49,6 +49,10 @@ type Server struct {
 	logQueryText bool
 }
 
+var requestQuery struct {
+	Query string `json:"query"`
+}
+
 func New(provider models.Provider) (*Server, error) {
 	return NewWithLogger(provider, slog.Default(), false)
 }
@@ -261,11 +265,93 @@ func (s *Server) GetDocumentIdArtifactId(w http.ResponseWriter, r *http.Request,
 	return documentID, artifactID, nil
 }
 
+func (s *Server) ReadFile(w http.ResponseWriter, r *http.Request,
+	requestAttributes []any, fileAttributes []any, fileHeader *multipart.FileHeader) (map[string]any, int, []byte, error) {
+
+	// open file header
+	file, openErr := fileHeader.Open()
+	if openErr != nil {
+		s.logger.ErrorContext(r.Context(), "uploaded document could not be opened",
+			withLogAttributes(fileAttributes, "error", openErr)...)
+		return uploadFailure(fileHeader.Filename, openErr), http.StatusUnsupportedMediaType, nil, openErr
+		// status := http.StatusUnsupportedMediaType
+		// continue
+	}
+
+	// Read complete file
+	content, readErr := io.ReadAll(io.LimitReader(file, maxUploadBytes+1))
+	_ = file.Close()
+	if readErr != nil {
+		s.logger.ErrorContext(r.Context(), "uploaded document could not be read",
+			withLogAttributes(fileAttributes, "error", readErr)...)
+		return uploadFailure(fileHeader.Filename, readErr), http.StatusBadRequest, nil, readErr
+		// results = append(results, uploadFailure(fileHeader.Filename, readErr))
+		// status = http.StatusBadRequest
+		// continue
+	}
+
+	if len(content) > maxUploadBytes {
+		limitErr := errors.New("file exceeds 20 MiB")
+		s.logger.WarnContext(r.Context(), "uploaded document exceeds size limit",
+			withLogAttributes(fileAttributes, "actual_size_bytes", len(content), "error", limitErr)...)
+		return uploadFailure(fileHeader.Filename, limitErr), http.StatusRequestEntityTooLarge, nil, limitErr
+		// results = append(results, uploadFailure(fileHeader.Filename, limitErr))
+		// status = http.StatusRequestEntityTooLarge
+		// continue
+	}
+	return nil, 0, content, nil
+}
+
+func (s *Server) ExtractDocument(w http.ResponseWriter, r *http.Request,
+	fileAttributes []any, fileHeader *multipart.FileHeader, content []byte,
+	documentID string, artifactID string) (map[string]any, int, string, error) {
+	processingStarted := time.Now()
+
+	// Process file with worker
+	text, processorAvailable, processErr := processWithWorker(
+		r.Context(), fileHeader.Filename, content, "direct-upload", artifactID,
+	)
+	textSource := "document_processing_worker"
+
+	if !processorAvailable {
+		s.logger.WarnContext(r.Context(), "document processing worker unavailable; using built-in extractor",
+			withLogAttributes(fileAttributes, "document_id", documentID,
+				"worker", envOr("KNOWVERSE_PROCESSING_COMMAND", "knowverse-document-processing"))...)
+		textSource = "built_in_text_extractor"
+		s.logger.InfoContext(r.Context(), "built-in document text extraction started",
+			withLogAttributes(fileAttributes, "document_id", documentID)...)
+
+		// Extract document text
+		text, processErr = extractText(s, fileHeader.Filename, content)
+	}
+
+	if processErr != nil {
+		s.logger.ErrorContext(r.Context(), "document text extraction failed",
+			withLogAttributes(fileAttributes, "document_id", documentID,
+				"worker_available", processorAvailable,
+				"duration_ms", time.Since(processingStarted).Milliseconds(),
+				"error", processErr)...)
+		return uploadFailure(fileHeader.Filename, processErr), http.StatusUnsupportedMediaType, "", processErr
+		// results = append(results, uploadFailure(fileHeader.Filename, processErr))
+		// status = http.StatusUnsupportedMediaType
+		// continue
+	}
+
+	// Document extraction completed
+	s.logger.InfoContext(r.Context(), "document text extraction completed",
+		withLogAttributes(fileAttributes, "document_id", documentID,
+			"source", textSource, "text_chars", utf8.RuneCountInString(text),
+			"duration_ms", time.Since(processingStarted).Milliseconds())...)
+
+	return nil, 0, text, nil
+}
+
 // Method Reciever
 // https://code-with-amitk.github.io/Languages/Programming/Go/Types.html#methodreceiver
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	s.logger.Debug("Inside upload()")
 	status := http.StatusOK
+	var content []byte
 
 	auth, err := security.FromContext(r.Context())
 	if err != nil {
@@ -295,6 +381,8 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	results := make([]map[string]any, 0, len(files))
+	var result map[string]any
+	var text string
 
 	for _, fileHeader := range files {
 		// file attributes
@@ -304,76 +392,25 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 			"content_type", fileHeader.Header.Get("Content-Type"))
 		s.logger.InfoContext(r.Context(), "uploaded document received", fileAttributes...)
 
-		// open file header
-		file, openErr := fileHeader.Open()
-		if openErr != nil {
-			s.logger.ErrorContext(r.Context(), "uploaded document could not be opened",
-				withLogAttributes(fileAttributes, "error", openErr)...)
-			results = append(results, uploadFailure(fileHeader.Filename, openErr))
-			status = http.StatusUnsupportedMediaType
+		// Read File
+		result, status, content, err = s.ReadFile(w, r, requestAttributes, fileAttributes, fileHeader)
+		results = append(results, result)
+		if err != nil {
 			continue
 		}
 
-		// Read complete file
-		content, readErr := io.ReadAll(io.LimitReader(file, maxUploadBytes+1))
-		_ = file.Close()
-		if readErr != nil {
-			s.logger.ErrorContext(r.Context(), "uploaded document could not be read",
-				withLogAttributes(fileAttributes, "error", readErr)...)
-			results = append(results, uploadFailure(fileHeader.Filename, readErr))
-			status = http.StatusBadRequest
-			continue
-		}
-
-		if len(content) > maxUploadBytes {
-			limitErr := errors.New("file exceeds 20 MiB")
-			s.logger.WarnContext(r.Context(), "uploaded document exceeds size limit",
-				withLogAttributes(fileAttributes, "actual_size_bytes", len(content), "error", limitErr)...)
-			results = append(results, uploadFailure(fileHeader.Filename, limitErr))
-			status = http.StatusRequestEntityTooLarge
-			continue
-		}
-
+		// Get Doc, artifact ID
 		documentID, artifactID, err := s.GetDocumentIdArtifactId(w, r, fileAttributes)
 		if err != nil {
 			return
 		}
 
-		processingStarted := time.Now()
-
-		// Process file with worker
-		text, processorAvailable, processErr := processWithWorker(
-			r.Context(), fileHeader.Filename, content, "direct-upload", artifactID,
-		)
-		textSource := "document_processing_worker"
-
-		if !processorAvailable {
-			s.logger.WarnContext(r.Context(), "document processing worker unavailable; using built-in extractor",
-				withLogAttributes(fileAttributes, "document_id", documentID,
-					"worker", envOr("KNOWVERSE_PROCESSING_COMMAND", "knowverse-document-processing"))...)
-			textSource = "built_in_text_extractor"
-			s.logger.InfoContext(r.Context(), "built-in document text extraction started",
-				withLogAttributes(fileAttributes, "document_id", documentID)...)
-
-			// Extract document text
-			text, processErr = extractText(s, fileHeader.Filename, content)
-		}
-		if processErr != nil {
-			s.logger.ErrorContext(r.Context(), "document text extraction failed",
-				withLogAttributes(fileAttributes, "document_id", documentID,
-					"worker_available", processorAvailable,
-					"duration_ms", time.Since(processingStarted).Milliseconds(),
-					"error", processErr)...)
-			results = append(results, uploadFailure(fileHeader.Filename, processErr))
-			status = http.StatusUnsupportedMediaType
+		// Extract Uploaded Document
+		result, status, text, err = s.ExtractDocument(w, r, fileAttributes, fileHeader, content, documentID, artifactID)
+		results = append(results, result)
+		if err != nil {
 			continue
 		}
-
-		// Document extraction completed
-		s.logger.InfoContext(r.Context(), "document text extraction completed",
-			withLogAttributes(fileAttributes, "document_id", documentID,
-				"source", textSource, "text_chars", utf8.RuneCountInString(text),
-				"duration_ms", time.Since(processingStarted).Milliseconds())...)
 
 		// Document Embedding
 		embeddingStarted := time.Now()
@@ -420,7 +457,34 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, map[string]any{"results": results})
 }
 
+func (s *Server) ParseQueryAttributes(w http.ResponseWriter, r *http.Request, attributes []any) []any {
+
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&requestQuery); err != nil {
+		s.logger.WarnContext(r.Context(), "chat request invalid",
+			withLogAttributes(attributes, "error", err)...)
+		http.Error(w, "invalid chat request", http.StatusBadRequest)
+		return nil
+	}
+	if strings.TrimSpace(requestQuery.Query) == "" {
+		s.logger.WarnContext(r.Context(), "chat request has empty query", attributes...)
+		http.Error(w, "query is required", http.StatusBadRequest)
+		return nil
+	}
+	queryAttributes := append([]any{}, attributes...)
+	queryAttributes = append(queryAttributes, "query_chars", utf8.RuneCountInString(requestQuery.Query))
+	if s.logQueryText {
+		queryAttributes = append(queryAttributes, "query_text", requestQuery.Query)
+	}
+	s.logger.InfoContext(r.Context(), "customer query received", queryAttributes...)
+	s.logger.InfoContext(r.Context(), "chat component started",
+		withLogAttributes(attributes, "component_name", "retrieval", "stage", "embedding_and_search")...)
+
+	return queryAttributes
+}
+
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
+	s.logger.Debug("Inside chat()")
+
 	auth, err := security.FromContext(r.Context())
 	if err != nil {
 		s.logger.WarnContext(r.Context(), "chat authorization context missing", "component", "console.chat")
@@ -441,30 +505,14 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.logger.InfoContext(r.Context(), "chat authorization allowed", attributes...)
-	var request struct {
-		Query string `json:"query"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&request); err != nil {
-		s.logger.WarnContext(r.Context(), "chat request invalid",
-			withLogAttributes(attributes, "error", err)...)
-		http.Error(w, "invalid chat request", http.StatusBadRequest)
+
+	queryAttributes := s.ParseQueryAttributes(w, r, attributes)
+	if queryAttributes == nil {
 		return
 	}
-	if strings.TrimSpace(request.Query) == "" {
-		s.logger.WarnContext(r.Context(), "chat request has empty query", attributes...)
-		http.Error(w, "query is required", http.StatusBadRequest)
-		return
-	}
-	queryAttributes := append([]any{}, attributes...)
-	queryAttributes = append(queryAttributes, "query_chars", utf8.RuneCountInString(request.Query))
-	if s.logQueryText {
-		queryAttributes = append(queryAttributes, "query_text", request.Query)
-	}
-	s.logger.InfoContext(r.Context(), "customer query received", queryAttributes...)
-	s.logger.InfoContext(r.Context(), "chat component started",
-		withLogAttributes(attributes, "component_name", "retrieval", "stage", "embedding_and_search")...)
+
 	retrievalStarted := time.Now()
-	candidates, err := s.index.Retrieve(r.Context(), s.provider, auth.Scope, request.Query, 6)
+	candidates, err := s.index.Retrieve(r.Context(), s.provider, auth.Scope, requestQuery.Query, 6)
 	if errors.Is(err, retrieval.ErrNoEvidence) {
 		s.logger.InfoContext(r.Context(), "chat component completed",
 			withLogAttributes(attributes, "component_name", "retrieval", "result", "no_evidence",
@@ -507,7 +555,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	prompt := buildPrompt(request.Query, authorized)
+	prompt := buildPrompt(requestQuery.Query, authorized)
 	s.logger.InfoContext(r.Context(), "chat component started",
 		withLogAttributes(attributes, "component_name", "model_generation")...)
 	generationStarted := time.Now()

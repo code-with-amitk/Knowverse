@@ -63,7 +63,7 @@ chatForm.addEventListener("submit", async (event) => {
 
   const query = questionInput.value.trim();
   if (!query) return;
-  print("User's Query: " + query);
+  console.log("User's Query: " + query);
 
   // Create HTML div element
   /*
@@ -88,6 +88,7 @@ chatForm.addEventListener("submit", async (event) => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query }),
     });
+
     const payload = await response.json().catch(() => ({}));
     if (!response.ok)
       throw new Error(payload.error || `Request failed (${response.status})`);

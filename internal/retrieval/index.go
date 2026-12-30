@@ -76,7 +76,7 @@ type Reranker interface {
 
 type Index struct {
 	mu     sync.RWMutex
-	chunks map[string]Chunk
+	chunks map[string]Chunk //Map
 	logger *slog.Logger
 }
 
@@ -85,7 +85,7 @@ func NewIndex(logger *slog.Logger) *Index {
 		panic("logger is required")
 	}
 	return &Index{
-		chunks: make(map[string]Chunk),
+		chunks: make(map[string]Chunk), //Init empty map
 		logger: logger,
 	}
 }
@@ -124,7 +124,11 @@ func (i *Index) Search(scope Scope, query string, embedding []float64, limit int
 	return i.SearchFiltered(scope, query, embedding, limit, nil)
 }
 
-func (i *Index) SearchFiltered(scope Scope, query string, embedding []float64, limit int, filter MetadataFilter) ([]Candidate, error) {
+func (i *Index) SearchFiltered(scope Scope, query string, embedding []float64,
+	limit int, filter MetadataFilter) ([]Candidate, error) {
+
+	i.logger.Debug("SearchFiltered()")
+
 	if err := scope.Validate(true); err != nil {
 		return nil, err
 	}
@@ -137,8 +141,16 @@ func (i *Index) SearchFiltered(scope Scope, query string, embedding []float64, l
 	i.mu.RLock()
 	defer i.mu.RUnlock()
 
+	// Chunk? https://github.com/code-with-amitk/Code-examples/tree/master/Machine_Learning/RAG_Pipeline/Code/RAG_Pipeline_VPN_Firewall_logs
+	// Create slice of struct Chunk (len=0)
+	// allocates a slice header pointing to an empty backing array
+	// https://code-with-amitk.github.io/Languages/Programming/Go/Collections.html#slices
 	scoped := make([]Chunk, 0)
+
+	// HashMap [key]value
+	// https://code-with-amitk.github.io/Languages/Programming/C++/STL/Containers/Associative_Containers/unordered_map/Functions.html
 	documentFrequency := make(map[string]int)
+
 	var totalLength int
 	for _, chunk := range i.chunks {
 		if chunk.TenantID != scope.TenantID || chunk.WorkspaceID != scope.WorkspaceID {
@@ -263,7 +275,10 @@ func ValidateStructuredQuery(query StructuredQuery, tenantID string, allowlist m
 	return nil
 }
 
-func (i *Index) AddText(ctx context.Context, provider models.EmbeddingProvider, scope Scope, documentID, versionID, sourceID, sourceName, text string, chunkSize, overlap int) ([]Chunk, error) {
+func (i *Index) AddText(ctx context.Context, provider models.EmbeddingProvider,
+	scope Scope, documentID, versionID, sourceID, sourceName,
+	text string, chunkSize, overlap int) ([]Chunk, error) {
+
 	i.logger.Debug("Inside AddText()")
 
 	if err := scope.Validate(true); err != nil {
@@ -273,6 +288,7 @@ func (i *Index) AddText(ctx context.Context, provider models.EmbeddingProvider, 
 		)
 		return nil, err
 	}
+
 	parts, err := SplitText(text, chunkSize, overlap)
 	if err != nil {
 		i.logger.ErrorContext(ctx, "text splitting failed",
@@ -318,11 +334,17 @@ func cloneMetadata(source map[string]string) map[string]string {
 	return copy
 }
 
-func (i *Index) Retrieve(ctx context.Context, provider models.EmbeddingProvider, scope Scope, query string, limit int) ([]Candidate, error) {
+func (i *Index) Retrieve(ctx context.Context, provider models.EmbeddingProvider,
+	scope Scope, query string, limit int) ([]Candidate, error) {
+
+	i.logger.Debug("Retrieve()")
+
 	embedding, _, err := provider.Embed(ctx, query)
 	if err != nil {
 		return nil, err
 	}
+	i.logger.Debug("Embedding calculated successfully")
+
 	candidates, err := i.Search(scope, query, embedding, limit)
 	if err != nil {
 		return nil, err

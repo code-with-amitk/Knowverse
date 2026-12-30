@@ -497,7 +497,7 @@ func validateOllamaURL(baseURL string, externalAllowed bool) error {
 
 func (o *Ollama) Embed(ctx context.Context, text string) ([]float64, Usage, error) {
 
-	o.config.Logger.InfoContext(ctx, "Ollama Embed()",
+	o.config.Logger.InfoContext(ctx, "Ollama Embed(). Calculating embedding",
 		"provider", "ollama",
 		"model", o.config.EmbeddingModel,
 		"text_chars", len(text),
