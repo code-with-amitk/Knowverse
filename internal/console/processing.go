@@ -56,6 +56,8 @@ func processWithWorker(ctx context.Context, filename string, content []byte, sou
 	if command == "" {
 		command = "knowverse-document-processing"
 	}
+
+	// searches for an executable named file in the directories named by the PATH
 	executable, err := exec.LookPath(command)
 	if err != nil {
 		return "", false, nil

@@ -274,8 +274,6 @@ func (s *Server) ReadFile(w http.ResponseWriter, r *http.Request,
 		s.logger.ErrorContext(r.Context(), "uploaded document could not be opened",
 			withLogAttributes(fileAttributes, "error", openErr)...)
 		return uploadFailure(fileHeader.Filename, openErr), http.StatusUnsupportedMediaType, nil, openErr
-		// status := http.StatusUnsupportedMediaType
-		// continue
 	}
 
 	// Read complete file
@@ -285,9 +283,6 @@ func (s *Server) ReadFile(w http.ResponseWriter, r *http.Request,
 		s.logger.ErrorContext(r.Context(), "uploaded document could not be read",
 			withLogAttributes(fileAttributes, "error", readErr)...)
 		return uploadFailure(fileHeader.Filename, readErr), http.StatusBadRequest, nil, readErr
-		// results = append(results, uploadFailure(fileHeader.Filename, readErr))
-		// status = http.StatusBadRequest
-		// continue
 	}
 
 	if len(content) > maxUploadBytes {
@@ -295,9 +290,6 @@ func (s *Server) ReadFile(w http.ResponseWriter, r *http.Request,
 		s.logger.WarnContext(r.Context(), "uploaded document exceeds size limit",
 			withLogAttributes(fileAttributes, "actual_size_bytes", len(content), "error", limitErr)...)
 		return uploadFailure(fileHeader.Filename, limitErr), http.StatusRequestEntityTooLarge, nil, limitErr
-		// results = append(results, uploadFailure(fileHeader.Filename, limitErr))
-		// status = http.StatusRequestEntityTooLarge
-		// continue
 	}
 	return nil, 0, content, nil
 }
@@ -305,6 +297,8 @@ func (s *Server) ReadFile(w http.ResponseWriter, r *http.Request,
 func (s *Server) ExtractDocument(w http.ResponseWriter, r *http.Request,
 	fileAttributes []any, fileHeader *multipart.FileHeader, content []byte,
 	documentID string, artifactID string) (map[string]any, int, string, error) {
+	s.logger.Debug("ExtractDocument()")
+
 	processingStarted := time.Now()
 
 	// Process file with worker
@@ -317,6 +311,7 @@ func (s *Server) ExtractDocument(w http.ResponseWriter, r *http.Request,
 		s.logger.WarnContext(r.Context(), "document processing worker unavailable; using built-in extractor",
 			withLogAttributes(fileAttributes, "document_id", documentID,
 				"worker", envOr("KNOWVERSE_PROCESSING_COMMAND", "knowverse-document-processing"))...)
+
 		textSource = "built_in_text_extractor"
 		s.logger.InfoContext(r.Context(), "built-in document text extraction started",
 			withLogAttributes(fileAttributes, "document_id", documentID)...)
@@ -332,9 +327,6 @@ func (s *Server) ExtractDocument(w http.ResponseWriter, r *http.Request,
 				"duration_ms", time.Since(processingStarted).Milliseconds(),
 				"error", processErr)...)
 		return uploadFailure(fileHeader.Filename, processErr), http.StatusUnsupportedMediaType, "", processErr
-		// results = append(results, uploadFailure(fileHeader.Filename, processErr))
-		// status = http.StatusUnsupportedMediaType
-		// continue
 	}
 
 	// Document extraction completed
@@ -405,15 +397,16 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Extract Uploaded Document
+		// Extract Uploaded Document. Extraction means converting bytes to string
 		result, status, text, err = s.ExtractDocument(w, r, fileAttributes, fileHeader, content, documentID, artifactID)
 		results = append(results, result)
 		if err != nil {
 			continue
 		}
 
-		// Document Embedding
+		// Calculate Document Embedding
 		embeddingStarted := time.Now()
+
 		s.logger.InfoContext(r.Context(), "document embedding and vector indexing started",
 			withLogAttributes(fileAttributes, "document_id", documentID, "index", "in_memory")...)
 		chunks, indexErr := s.index.AddText(
@@ -601,7 +594,7 @@ func extractText(s *Server, filename string, content []byte) (string, error) {
 	}
 	switch strings.ToLower(filepath.Ext(filename)) {
 	case ".txt", ".md", ".log":
-		s.logger.Debug("extractText() Received .txt file")
+		s.logger.Debug("extractText() Received .txt file as bytes. Converting bytes to string")
 		text := strings.TrimSpace(string(content))
 		if text == "" {
 			return "", errors.New("text file is empty")

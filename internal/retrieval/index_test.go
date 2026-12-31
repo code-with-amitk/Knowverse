@@ -3,11 +3,19 @@ package retrieval
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"os"
 	"testing"
 
 	"github.com/code-with-amitk/knowverse/internal/domain"
 	"github.com/code-with-amitk/knowverse/internal/models"
 )
+
+func testLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
+		Level: slog.LevelDebug,
+	}))
+}
 
 type fakeEmbedder struct{}
 
@@ -29,7 +37,7 @@ func (f *failSecondEmbedder) Embed(_ context.Context, _ string) ([]float64, mode
 }
 
 func TestHybridSearchIsTenantScopedAndCitesOffsets(t *testing.T) {
-	index := NewIndex(nil)
+	index := NewIndex(testLogger())
 	scope := domain.Scope{TenantID: "tenant-a", WorkspaceID: "workspace-a"}
 	chunk := Chunk{
 		ID: "chunk-a", TenantID: scope.TenantID, WorkspaceID: scope.WorkspaceID,
@@ -93,7 +101,7 @@ func TestQueryPlanningAndStructuredQueryAllowlist(t *testing.T) {
 }
 
 func TestNoAnswerWhenEvidenceIsWeak(t *testing.T) {
-	index := NewIndex(nil)
+	index := NewIndex(testLogger())
 	scope := domain.Scope{TenantID: "tenant-a", WorkspaceID: "workspace-a"}
 	chunk := Chunk{
 		ID: "chunk-a", TenantID: scope.TenantID, WorkspaceID: scope.WorkspaceID,
@@ -109,14 +117,16 @@ func TestNoAnswerWhenEvidenceIsWeak(t *testing.T) {
 }
 
 func TestChunkOffsetsAreSourceCharacterOffsets(t *testing.T) {
-	parts, err := SplitText("one two three four", 8, 2)
+	i := NewIndex(testLogger())
+	i.logger.Debug("inside TestChunkOffsetsAreSourceCharacterOffsets()")
+	parts, err := i.SplitTextIntoChunks("one two three four", 8, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(parts) < 2 || parts[0].Start != 0 || parts[1].Start != 6 {
 		t.Fatalf("unexpected chunks: %+v", parts)
 	}
-	emoji, err := SplitText("a😀b", 2, 0)
+	emoji, err := i.SplitTextIntoChunks("a😀b", 2, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +136,7 @@ func TestChunkOffsetsAreSourceCharacterOffsets(t *testing.T) {
 }
 
 func TestFailedEmbeddingDoesNotPartiallyIndexDocument(t *testing.T) {
-	index := NewIndex(nil)
+	index := NewIndex(testLogger())
 	scope := domain.Scope{TenantID: "tenant-a", WorkspaceID: "workspace-a"}
 	provider := &failSecondEmbedder{}
 	if _, err := index.AddText(

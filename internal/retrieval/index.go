@@ -279,8 +279,14 @@ func (i *Index) AddText(ctx context.Context, provider models.EmbeddingProvider,
 	scope Scope, documentID, versionID, sourceID, sourceName,
 	text string, chunkSize, overlap int) ([]Chunk, error) {
 
-	i.logger.Debug("Inside AddText()")
+	i.logger.Warn(
+		"Inside AddText() ",
+		"documentId", documentID,
+		"chunkSize", chunkSize,
+		"chunk overlap size", overlap,
+		"text", text)
 
+	// if tenantID & workspaceID not null
 	if err := scope.Validate(true); err != nil {
 		i.logger.ErrorContext(ctx, "scope validation failed",
 			"document_id", documentID,
@@ -289,7 +295,7 @@ func (i *Index) AddText(ctx context.Context, provider models.EmbeddingProvider,
 		return nil, err
 	}
 
-	parts, err := SplitText(text, chunkSize, overlap)
+	parts, err := i.SplitTextIntoChunks(text, chunkSize, overlap)
 	if err != nil {
 		i.logger.ErrorContext(ctx, "text splitting failed",
 			"document_id", documentID,
@@ -297,6 +303,7 @@ func (i *Index) AddText(ctx context.Context, provider models.EmbeddingProvider,
 		)
 		return nil, err
 	}
+
 	result := make([]Chunk, 0, len(parts))
 	for ordinal, part := range parts {
 		vector, _, err := provider.Embed(ctx, part.Text)
@@ -374,19 +381,38 @@ type TextPart struct {
 	Start, End int
 }
 
-func SplitText(text string, size, overlap int) ([]TextPart, error) {
+func (i *Index) SplitTextIntoChunks(text string, chunkSize, chunkOverlap int) ([]TextPart, error) {
+
+	// rune(int32) converts a UTF-8 encoded string into a slice of individual characters so we can safely index, count, or modify them.
+	// text:"=a😀b ", chunkSize=2, chunkOverlap = 0
+	// runes: "="[97 128512 98]",
+	// parts:"="[{Text:a😀 Start:0 End:2} {Text:b Start:2 End:3}]"
+
+	// text"="one two three four" chunkSize=8 chunkOverlap=2
+	// runes="[111 110 101 32 116 119 111 32 116 104 114 101 101 32 102 111 117 114]" len(runes)=18
+	// parts="[{Text:one two  Start:0 End:8} {Text:o three  Start:6 End:14} {Text:e four Start:12 End:18}]"
 	runes := []rune(text)
-	if size <= 0 || overlap < 0 || overlap >= size {
+	if chunkSize <= 0 || chunkOverlap < 0 || chunkOverlap >= chunkSize {
 		return nil, errors.New("chunk size must be positive and overlap must be smaller than size")
 	}
-	if len(runes) == 0 {
+	lrunes := len(runes)
+	if lrunes == 0 {
 		return nil, errors.New("document text is empty")
 	}
-	parts := make([]TextPart, 0, (len(runes)+size-1)/(size-overlap))
-	for start := 0; start < len(runes); {
-		end := start + size
-		if end > len(runes) {
-			end = len(runes)
+	i.logger.Warn("SplitText()",
+		", text", text,
+		"chunkSize", chunkSize,
+		"chunkOverlap", chunkOverlap,
+		"runes", runes,
+		"len(runes)", lrunes)
+
+	// Slice of TextPart, init to 0.
+	parts := make([]TextPart, 0, (len(runes)+chunkSize-1)/(chunkSize-chunkOverlap))
+
+	for start := 0; start < lrunes; {
+		end := start + chunkSize
+		if end > lrunes {
+			end = lrunes
 		}
 		parts = append(parts, TextPart{
 			Text: string(runes[start:end]), Start: start, End: end,
@@ -394,8 +420,11 @@ func SplitText(text string, size, overlap int) ([]TextPart, error) {
 		if end == len(runes) {
 			break
 		}
-		start = end - overlap
+		start = end - chunkOverlap
 	}
+	i.logger.Warn("SplitText()",
+		"parts", parts)
+
 	return parts, nil
 }
 
